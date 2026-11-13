@@ -9,6 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.RemoteViews
+import android.util.Log
+import com.personal.dailyfocus.repository.VocabularyRepository
+import com.personal.dailyfocus.repository.VocabularyWordModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.Calendar
 
 class DailyVocabularyWidget : AppWidgetProvider() {
@@ -54,7 +62,31 @@ class DailyVocabularyWidget : AppWidgetProvider() {
     ) {
         if (appWidgetIds.isEmpty()) return
 
-        val words = FocusRepository(context.applicationContext).getTodaysWords()
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val application = context.applicationContext as DailyFocusApplication
+                val database = application.awaitRoomDatabase()
+                val selection = VocabularyRepository(database)
+                    .getOrCreateDailySelection(LocalDate.now())
+                renderWidgets(context, manager, appWidgetIds, selection.words)
+                if (selection.created) {
+                    application.requestDictionaryRefresh(selection.words)
+                }
+            } catch (exception: Exception) {
+                Log.e(TAG, "Could not load today's vocabulary for the widget.", exception)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    private fun renderWidgets(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        words: List<VocabularyWordModel>,
+    ) {
         val launchIntent = Intent(context, HomeActivity::class.java)
         val launchPendingIntent = PendingIntent.getActivity(
             context,
@@ -112,7 +144,7 @@ class DailyVocabularyWidget : AppWidgetProvider() {
         meaningViewId: Int,
         exampleViewId: Int,
         entryViewId: Int,
-        word: VocabularyWord?,
+        word: VocabularyWordModel?,
         detailsIntent: Intent,
     ) {
         views.setViewVisibility(
@@ -174,8 +206,19 @@ class DailyVocabularyWidget : AppWidgetProvider() {
     private fun alarmManager(context: Context): AlarmManager =
         context.getSystemService(AlarmManager::class.java)
 
-    private companion object {
-        const val ACTION_DAILY_UPDATE = "com.personal.dailyfocus.action.DAILY_WIDGET_UPDATE"
-        const val REQUEST_CODE_DAILY_UPDATE = 1
+    companion object {
+        private const val ACTION_DAILY_UPDATE = "com.personal.dailyfocus.action.DAILY_WIDGET_UPDATE"
+        private const val REQUEST_CODE_DAILY_UPDATE = 1
+        private const val TAG = "DailyVocabularyWidget"
+
+        fun requestRefresh(context: Context) {
+            val component = ComponentName(context, DailyVocabularyWidget::class.java)
+            if (AppWidgetManager.getInstance(context).getAppWidgetIds(component).isEmpty()) return
+            context.sendBroadcast(
+                Intent(context, DailyVocabularyWidget::class.java)
+                    .setAction(ACTION_DAILY_UPDATE),
+            )
+        }
     }
+
 }

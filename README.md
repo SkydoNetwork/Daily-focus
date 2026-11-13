@@ -12,7 +12,15 @@ The app combines a rotating daily vocabulary lesson with four saved activity pro
 
 - Offline vocabulary practice with a bundled local library
 - A rotating daily selection that stays fixed for the current local date
+- The current selection is stored in Room and shared by the app and widget
 - No internet access required
+- A Room-backed curated candidate pool built by intersecting the bundled
+  alphabetical word list with a frequency-ranked English list
+- Candidate filtering removes duplicate, malformed, function-word, and selected
+  specialist/proper-noun entries; frequency rank and a practical-use score set
+  the pool order
+- The frequency resource and its personal-use terms are documented in
+  `app/src/main/assets/english_frequency_attribution.txt`
 
 ### Personal focus activities
 
@@ -123,11 +131,13 @@ Android behavior around background activity launches varies by OS version, manuf
 
 The project includes unit tests for:
 
-- daily vocabulary rotation logic
+- Room-backed daily vocabulary selection persistence and ordering
+- shared daily selection behavior through the Room repository
 - activity description save/reload behavior
 - vocabulary content validation
 
-Several tests use an injected date provider and in-memory storage so the daily rotation logic can be verified without altering the installed app’s stored data.
+Room repository tests use an in-memory database so selection behavior can be
+verified without altering the installed app’s stored data.
 
 ## Limitations
 

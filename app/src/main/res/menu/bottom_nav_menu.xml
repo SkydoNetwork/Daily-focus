@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_vocabulary"
+        android:icon="@drawable/ic_nav_vocabulary"
+        android:title="@string/vocabulary_label" />
+    <item
+        android:id="@+id/nav_activities"
+        android:icon="@drawable/ic_nav_activities"
+        android:title="@string/activities_label" />
+    <item
+        android:id="@+id/nav_analytics"
+        android:icon="@drawable/ic_nav_analytics"
+        android:title="@string/analytics_label" />
+    <item
+        android:id="@+id/nav_reports"
+        android:icon="@drawable/ic_nav_reports"
+        android:title="@string/reports_label" />
+</menu>

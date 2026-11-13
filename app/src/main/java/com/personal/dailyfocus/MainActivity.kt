@@ -6,6 +6,13 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.personal.dailyfocus.repository.VocabularyRepository
+import com.personal.dailyfocus.repository.VocabularyWordModel
+import com.personal.dailyfocus.repository.DictionaryDataState
+import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
     private lateinit var repository: FocusRepository
@@ -18,31 +25,54 @@ class MainActivity : AppCompatActivity() {
             setTurnScreenOn(true)
         }
         setContentView(R.layout.activity_main)
-        refreshFocusContent()
     }
 
     override fun onResume() {
         super.onResume()
         if (::repository.isInitialized) {
-            showTodaysFocus()
+            loadTodaysFocus()
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        showTodaysFocus()
+        loadTodaysFocus()
     }
 
-    private fun showTodaysFocus() {
+    private fun loadTodaysFocus() {
         if (!repository.markTodayShown()) {
             Log.e(TAG, "Could not persist the date for today's display.")
         }
-        refreshFocusContent()
+        lifecycleScope.launch {
+            try {
+                val database = (application as DailyFocusApplication).awaitRoomDatabase()
+                val vocabularyRepository = VocabularyRepository(database)
+                val selection = vocabularyRepository
+                    .getOrCreateDailySelection(LocalDate.now())
+                if (selection.created) {
+                    DailyVocabularyWidget.requestRefresh(this@MainActivity)
+                }
+                refreshFocusContent(selection.words)
+                val dictionaryRepository =
+                    (application as DailyFocusApplication).awaitDictionaryRepository()
+                selection.words.forEach { selectedWord ->
+                    dictionaryRepository.getDictionaryData(selectedWord.word).collect { state ->
+                        if (state is DictionaryDataState.Available && !isFinishing && !isDestroyed) {
+                            val updated = vocabularyRepository.getDailySelection(LocalDate.now())
+                            if (updated != null) refreshFocusContent(updated)
+                        }
+                    }
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e(TAG, "Could not load today's vocabulary from Room.", exception)
+            }
+        }
     }
 
-    private fun refreshFocusContent() {
-        val words = repository.getTodaysWords()
+    private fun refreshFocusContent(words: List<VocabularyWordModel>) {
         bindWord(R.id.wordOne, R.id.meaningOne, R.id.exampleOne, words.getOrNull(0))
         bindWord(R.id.wordTwo, R.id.meaningTwo, R.id.exampleTwo, words.getOrNull(1))
         bindWord(R.id.wordThree, R.id.meaningThree, R.id.exampleThree, words.getOrNull(2))
@@ -62,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.priorityDesigning).text = repository.getPriorityDescription("designing")
     }
 
-    private fun bindWord(wordId: Int, meaningId: Int, exampleId: Int, word: VocabularyWord?) {
+    private fun bindWord(wordId: Int, meaningId: Int, exampleId: Int, word: VocabularyWordModel?) {
         val wordView = findViewById<TextView>(wordId)
         val meaningView = findViewById<TextView>(meaningId)
         val exampleView = findViewById<TextView>(exampleId)

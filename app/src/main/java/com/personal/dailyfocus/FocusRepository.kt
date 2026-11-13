@@ -1,12 +1,10 @@
 ﻿package com.personal.dailyfocus
 
 import android.content.Context
-import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.time.LocalDate
-import kotlin.random.Random
 
 data class VocabularyWord(
     val word: String,
@@ -22,7 +20,6 @@ data class VocabularyDay(
 class FocusRepository(
     context: Context,
     private val todayProvider: () -> LocalDate = { LocalDate.now() },
-    random: Random = Random.Default,
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val activityDescriptions = ActivityDescriptions(
@@ -38,15 +35,6 @@ class FocusRepository(
             }
         },
     )
-    private val vocabularyRotation = DailyVocabularyRotation(
-        vocabulary,
-        SharedPreferencesVocabularyStore(prefs),
-        todayProvider,
-        random,
-    )
-
-    fun getTodaysWords(): List<VocabularyWord> = vocabularyRotation.getTodaysWords()
-
     fun getWord(word: String): VocabularyWord? =
         vocabulary.firstOrNull { it.word.equals(word, ignoreCase = true) }
 
@@ -80,7 +68,7 @@ class FocusRepository(
         val currentWords = prefs.getString(KEY_WORDS, null)
             ?.let(VocabularyStorageCodec::decodeWords)
             .orEmpty()
-        if (currentWords.size == WORDS_PER_DAY) {
+        if (currentWords.size == 3) {
             val storedDate = prefs.getString(KEY_WORDS_DATE, currentDate) ?: currentDate
             history[storedDate] = currentWords
         }
@@ -93,7 +81,6 @@ class FocusRepository(
         val unique = linkedMapOf<String, VocabularyWord>()
         getVocabularyHistory().forEach { day -> day.words.forEach { unique[it.word] = it } }
         getSavedWords().forEach { unique[it.word] = it }
-        getTodaysWords().forEach { unique[it.word] = it }
         return unique.values.toList()
     }
 
@@ -117,60 +104,14 @@ class FocusRepository(
 
     private fun todayKey(): String = todayProvider().toString()
 
-    private class SharedPreferencesVocabularyStore(
-        private val prefs: SharedPreferences,
-    ) : DailyVocabularyStore {
-        override fun readSelection(dateKey: String): List<VocabularyWord>? {
-            if (prefs.getString(KEY_WORDS_DATE, null) != dateKey) {
-                return null
-            }
-            return prefs.getString(KEY_WORDS, null)?.let(VocabularyStorageCodec::decodeWords)
-        }
-
-        override fun readHistory(): Set<String> {
-            val storedHistory = prefs.getString(KEY_HISTORY, null)
-            val rawHistory = storedHistory ?: prefs.getString(KEY_RECENT_WORDS, "").orEmpty()
-            return rawHistory.split('|').filter(String::isNotBlank).toSet()
-        }
-
-        override fun saveSelection(
-            dateKey: String,
-            words: List<VocabularyWord>,
-            history: Set<String>,
-        ) {
-            val savedHistory = VocabularyStorageCodec.decodeHistory(
-                prefs.getString(KEY_DAILY_HISTORY, null),
-            )
-                .toMutableMap()
-            val previousDate = prefs.getString(KEY_WORDS_DATE, null)
-            val previousWords = prefs.getString(KEY_WORDS, null)
-                ?.let(VocabularyStorageCodec::decodeWords)
-                .orEmpty()
-            if (previousDate != null && previousWords.size == WORDS_PER_DAY) {
-                savedHistory[previousDate] = previousWords
-            }
-            savedHistory[dateKey] = words
-            prefs.edit()
-                .putString(KEY_WORDS_DATE, dateKey)
-                .putString(KEY_WORDS, VocabularyStorageCodec.encodeWords(words))
-                .putString(KEY_HISTORY, history.joinToString("|"))
-                .putString(KEY_RECENT_WORDS, history.joinToString("|"))
-                .putString(KEY_DAILY_HISTORY, VocabularyStorageCodec.encodeHistory(savedHistory))
-                .apply()
-        }
-    }
-
     companion object {
         const val PREFS_NAME = "daily_focus_prefs"
         const val KEY_WORDS = "daily_words"
         const val KEY_WORDS_DATE = "daily_words_date"
-        const val KEY_RECENT_WORDS = "recent_words"
-        const val KEY_HISTORY = "vocabulary_history"
         const val KEY_LAST_SHOWN_DATE = "last_daily_display_date"
         const val KEY_SCREEN_ON_DISPLAY_ENABLED = "screen_on_display_enabled"
         const val KEY_DAILY_HISTORY = "daily_vocabulary_history"
         const val KEY_SAVED_WORDS = "saved_vocabulary_words"
-        private const val WORDS_PER_DAY = 3
 
         internal val vocabulary = listOf(
         VocabularyWord("METICULOUS", "Paying careful attention to details.", "She is meticulous when reviewing her work."),

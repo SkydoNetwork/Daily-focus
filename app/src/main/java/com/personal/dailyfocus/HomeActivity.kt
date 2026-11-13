@@ -1,193 +1,156 @@
 package com.personal.dailyfocus
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
-import android.view.View
-import android.widget.Button
-import android.widget.TextView
-import android.widget.Toast
+import android.widget.ImageButton
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import com.google.android.material.switchmaterial.SwitchMaterial
+import androidx.fragment.app.FragmentManager
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.personal.dailyfocus.repository.ActivityCategory
+import com.personal.dailyfocus.repository.NotificationsRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 class HomeActivity : AppCompatActivity() {
-    private lateinit var repository: FocusRepository
-
-    private val overlaySettingsLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (Settings.canDrawOverlays(this)) {
-                continueScreenOnSetup()
-            } else {
-                Toast.makeText(this, R.string.screen_on_overlay_permission, Toast.LENGTH_LONG).show()
-                refreshActivities()
-            }
-        }
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                enableScreenOnDisplay()
-            } else {
-                Toast.makeText(this, R.string.screen_on_notification_permission, Toast.LENGTH_LONG).show()
-                refreshActivities()
-            }
-        }
+    private var selectedTabId: Int = R.id.nav_vocabulary
+    private lateinit var bottomNavigationView: BottomNavigationView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        repository = FocusRepository(applicationContext)
         setContentView(R.layout.activity_home)
 
-        findViewById<Button>(R.id.editActivitiesButton).setOnClickListener {
-            startActivity(Intent(this, EditPrioritiesActivity::class.java))
+        val toolbar = findViewById<MaterialToolbar>(R.id.topAppBar)
+        setSupportActionBar(toolbar)
+        findViewById<ImageButton>(R.id.profileButton).setOnClickListener {
+            openProfileScreen()
         }
-        findViewById<Button>(R.id.openDailyDisplayButton).setOnClickListener {
-            startActivity(Intent(this, MainActivity::class.java))
+
+        bottomNavigationView = findViewById(R.id.bottomNavigationView)
+        bottomNavigationView.setOnItemSelectedListener { item ->
+            selectTab(item.itemId)
+            true
         }
-        findViewById<Button>(R.id.savedWordsButton).setOnClickListener {
-            openVocabularySection(VocabularyLibraryActivity.MODE_SAVED)
-        }
-        findViewById<Button>(R.id.vocabularyHistoryButton).setOnClickListener {
-            openVocabularySection(VocabularyLibraryActivity.MODE_HISTORY)
-        }
-        findViewById<Button>(R.id.wordReviewButton).setOnClickListener {
-            openVocabularySection(VocabularyLibraryActivity.MODE_REVIEW)
-        }
-        findViewById<SwitchMaterial>(R.id.lockScreenFocusSwitch)
-            .setOnCheckedChangeListener { _, enabled ->
-                toggleScreenOnDisplay(enabled)
+
+        supportFragmentManager.addOnBackStackChangedListener {
+            val topEntry = supportFragmentManager.getBackStackEntryCount()
+            if (topEntry == 0) {
+                toolbar.title = getTitleForTab(selectedTabId)
             }
-    }
-
-    private fun openVocabularySection(mode: String) {
-        startActivity(
-            Intent(this, VocabularyLibraryActivity::class.java)
-                .putExtra(VocabularyLibraryActivity.EXTRA_MODE, mode),
-        )
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::repository.isInitialized) {
-            refreshActivities()
         }
-    }
 
-    private fun refreshActivities() {
-        findViewById<TextView>(R.id.homeReading).text =
-            repository.getPriorityDescription("reading")
-        findViewById<TextView>(R.id.homeTrading).text =
-            repository.getPriorityDescription("trading")
-        findViewById<TextView>(R.id.homeCoding).text =
-            repository.getPriorityDescription("coding")
-        findViewById<TextView>(R.id.homeDesigning).text =
-            repository.getPriorityDescription("designing")
-
-        val focusSwitch = findViewById<SwitchMaterial>(R.id.lockScreenFocusSwitch)
-        val status = findViewById<TextView>(R.id.screenOnStatus)
-        val supported = Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM
-        if (
-            repository.isScreenOnDisplayEnabled() &&
-            (!supported || !hasScreenOnPermissions())
-        ) {
-            stopService(Intent(this, ScreenOnDisplayService::class.java))
-            repository.setScreenOnDisplayEnabled(false)
-        }
-        if (!supported) {
-            findViewById<View>(R.id.screenOnSetupCard).visibility = View.GONE
-        } else {
-            findViewById<View>(R.id.screenOnSetupCard).visibility = View.VISIBLE
-            val enabled = repository.isScreenOnDisplayEnabled()
-            focusSwitch.isChecked = enabled
-            status.setText(if (enabled) R.string.screen_on_enabled else R.string.screen_on_disabled)
-        }
-    }
-
-    private fun toggleScreenOnDisplay(enabled: Boolean) {
-        if (!enabled) {
-            if (!repository.isScreenOnDisplayEnabled()) {
-                return
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (supportFragmentManager.backStackEntryCount > 0) {
+                    supportFragmentManager.popBackStack()
+                    return
+                }
+                finish()
             }
-            if (repository.setScreenOnDisplayEnabled(false)) {
-                stopService(Intent(this, ScreenOnDisplayService::class.java))
-                refreshActivities()
-            } else {
-                showSetupError()
+        })
+
+        val notificationCategory = intent.getStringExtra(NotificationDelivery.EXTRA_ACTIVITY_CATEGORY)
+            ?.let { value -> ActivityCategory.entries.firstOrNull { it.databaseValue == value } }
+        val notificationId = intent.takeIf { it.hasExtra(NotificationDelivery.EXTRA_NOTIFICATION_ID) }
+            ?.getLongExtra(NotificationDelivery.EXTRA_NOTIFICATION_ID, -1L)
+            ?.takeIf { it > 0L }
+        if (savedInstanceState != null && notificationId == null) {
+            selectedTabId = savedInstanceState.getInt(KEY_SELECTED_TAB, R.id.nav_vocabulary)
+        } else if (notificationId != null) {
+            selectedTabId = if (notificationCategory == null) R.id.nav_reports else R.id.nav_activities
+        }
+        selectTab(selectedTabId, notificationCategory)
+        notificationId?.let(::markNotificationRead)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val category = intent.getStringExtra(NotificationDelivery.EXTRA_ACTIVITY_CATEGORY)
+            ?.let { value -> ActivityCategory.entries.firstOrNull { it.databaseValue == value } }
+        val notificationId = intent.takeIf { it.hasExtra(NotificationDelivery.EXTRA_NOTIFICATION_ID) }
+            ?.getLongExtra(NotificationDelivery.EXTRA_NOTIFICATION_ID, -1L)
+            ?.takeIf { it > 0L }
+        val tab = if (category == null) R.id.nav_reports else R.id.nav_activities
+        selectTab(tab, category)
+        notificationId?.let(::markNotificationRead)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(KEY_SELECTED_TAB, selectedTabId)
+        super.onSaveInstanceState(outState)
+    }
+
+    fun openActivities(category: ActivityCategory? = null) {
+        selectTab(R.id.nav_activities, category)
+    }
+
+    private fun selectTab(tabId: Int, initialCategory: ActivityCategory? = null) {
+        selectedTabId = tabId
+        val toolbar = findViewById<MaterialToolbar>(R.id.topAppBar)
+        toolbar.title = getTitleForTab(tabId)
+
+        supportFragmentManager.popBackStack(null, FragmentManager.POP_BACK_STACK_INCLUSIVE)
+        bottomNavigationView.menu.findItem(tabId).isChecked = true
+        val fragment = when (tabId) {
+            R.id.nav_vocabulary -> VocabularyNavigationFragment()
+            R.id.nav_activities -> ActivitiesNavigationFragment.newInstance(initialCategory)
+            R.id.nav_analytics -> AnalyticsNavigationFragment()
+            R.id.nav_reports -> ReportsNavigationFragment()
+            else -> ProfileNavigationFragment()
+        }
+
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.contentContainer, fragment, getTabTag(tabId))
+            .commit()
+    }
+
+    private fun markNotificationRead(notificationId: Long) {
+        lifecycleScope.launch {
+            try {
+                val database = (application as DailyFocusApplication).awaitRoomDatabase()
+                NotificationsRepository(database).markRead(notificationId)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                android.util.Log.e(TAG, "Could not mark notification $notificationId as read.", exception)
             }
-            return
-        }
-
-        if (repository.isScreenOnDisplayEnabled()) {
-            return
-        }
-        continueScreenOnSetup()
-    }
-
-    private fun continueScreenOnSetup() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            return
-        }
-        if (!Settings.canDrawOverlays(this)) {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName"),
-            )
-            overlaySettingsLauncher.launch(settingsIntent)
-            return
-        }
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        enableScreenOnDisplay()
-    }
-
-    private fun enableScreenOnDisplay() {
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, R.string.screen_on_overlay_permission, Toast.LENGTH_LONG).show()
-            return
-        }
-        if (!repository.setScreenOnDisplayEnabled(true)) {
-            showSetupError()
-            return
-        }
-        try {
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, ScreenOnDisplayService::class.java),
-            )
-            refreshActivities()
-        } catch (exception: SecurityException) {
-            repository.setScreenOnDisplayEnabled(false)
-            showSetupError()
-        } catch (exception: IllegalStateException) {
-            repository.setScreenOnDisplayEnabled(false)
-            showSetupError()
         }
     }
 
-    private fun showSetupError() {
-        Toast.makeText(this, R.string.screen_on_setup_failed, Toast.LENGTH_LONG).show()
-        refreshActivities()
+    private fun openProfileScreen() {
+        val toolbar = findViewById<MaterialToolbar>(R.id.topAppBar)
+        toolbar.title = getString(R.string.profile_label)
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.contentContainer, ProfileNavigationFragment(), TAG_PROFILE)
+            .addToBackStack(TAG_PROFILE)
+            .commit()
     }
 
-    private fun hasScreenOnPermissions(): Boolean {
-        return Settings.canDrawOverlays(this) &&
-            (
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.POST_NOTIFICATIONS,
-                    ) == PackageManager.PERMISSION_GRANTED
-                )
+    private fun getTitleForTab(tabId: Int): String {
+        return when (tabId) {
+            R.id.nav_vocabulary -> getString(R.string.vocabulary_label)
+            R.id.nav_activities -> getString(R.string.activities_label)
+            R.id.nav_analytics -> getString(R.string.analytics_label)
+            R.id.nav_reports -> getString(R.string.reports_label)
+            else -> getString(R.string.profile_label)
+        }
+    }
+
+    private fun getTabTag(tabId: Int): String {
+        return when (tabId) {
+            R.id.nav_vocabulary -> "tab_vocabulary"
+            R.id.nav_activities -> "tab_activities"
+            R.id.nav_analytics -> "tab_analytics"
+            R.id.nav_reports -> "tab_reports"
+            else -> TAG_PROFILE
+        }
+    }
+
+    private companion object {
+        const val TAG = "HomeActivity"
+        const val TAG_PROFILE = "profile"
+        const val KEY_SELECTED_TAB = "selected_tab"
     }
 }

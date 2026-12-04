@@ -1,0 +1,16 @@
+# Gradle caches and generated build outputs
+/.gradle/
+/build/
+**/build/
+
+# Machine-specific Android SDK path
+local.properties
+
+# Android Studio local state
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/usage.statistics.xml
+.idea/dictionaries/
+
+# Operating system files
+.DS_Store

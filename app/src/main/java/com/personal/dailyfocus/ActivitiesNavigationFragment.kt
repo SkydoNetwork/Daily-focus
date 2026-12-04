@@ -1,33 +1,41 @@
 package com.personal.dailyfocus
 
 import android.Manifest
-import android.app.DatePickerDialog
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageButton
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.TooltipCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import androidx.appcompat.widget.PopupMenu
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.datepicker.MaterialDatePicker
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.tabs.TabLayout
 import com.personal.dailyfocus.repository.ActivitiesRepository
 import com.personal.dailyfocus.repository.ActivityCategory
 import com.personal.dailyfocus.repository.ActivityTaskModel
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -43,16 +51,34 @@ class ActivitiesNavigationFragment : Fragment(R.layout.fragment_activities) {
         super.onViewCreated(view, savedInstanceState)
         val tabLayout = view.findViewById<TabLayout>(R.id.activitiesTabLayout)
         tabs = tabLayout
-        val tabTitles = listOf(
-            R.string.activities_tab_today,
-            R.string.activity_category_reading,
-            R.string.activity_category_trading,
-            R.string.activity_category_coding,
-            R.string.activity_category_designing,
+        val tabItems = listOf(
+            Pair(R.drawable.ic_calendar, R.string.activities_tab_today),
+            Pair(R.drawable.ic_book_open, R.string.activity_category_reading),
+            Pair(R.drawable.ic_trading_chart, R.string.activity_category_trading),
+            Pair(R.drawable.ic_code, R.string.activity_category_coding),
+            Pair(R.drawable.ic_palette, R.string.activity_category_designing),
         )
-        tabTitles.forEach { tabLayout.addTab(tabLayout.newTab().setText(it), false) }
+        val tabColors = listOf(
+            R.color.nav_activities,
+            R.color.nav_reading,
+            R.color.nav_trading,
+            R.color.nav_coding,
+            R.color.nav_designing,
+        )
+        tabItems.forEach { (icon, label) ->
+            tabLayout.addTab(
+                tabLayout.newTab()
+                    .setIcon(icon)
+                    .setContentDescription(getString(label)),
+                false,
+            )
+        }
+        tintNavigationTabIcons(requireContext(), tabLayout, tabColors, 0)
         tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(tab: TabLayout.Tab) = showTab(tab.position)
+            override fun onTabSelected(tab: TabLayout.Tab) {
+                tintNavigationTabIcons(requireContext(), tabLayout, tabColors, tab.position)
+                showTab(tab.position)
+            }
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
         })
@@ -107,62 +133,14 @@ class ActivitiesNavigationFragment : Fragment(R.layout.fragment_activities) {
 }
 
 class ActivitiesTodayFragment : ActivitiesContentFragment(R.layout.fragment_activities_today) {
-    private lateinit var preferencesRepository: FocusRepository
     private lateinit var todayDate: TextView
     private lateinit var tasksContainer: LinearLayout
-    private lateinit var focusSwitch: SwitchMaterial
     private var activitiesRepository: ActivitiesRepository? = null
-    private var updatingFocusSwitch = false
-
-    private val overlaySettingsLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (Settings.canDrawOverlays(requireContext())) {
-                continueScreenOnSetup()
-            } else {
-                Toast.makeText(requireContext(), R.string.screen_on_overlay_permission, Toast.LENGTH_LONG).show()
-                refreshScreenOnDisplay()
-            }
-        }
-
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                enableScreenOnDisplay()
-            } else {
-                Toast.makeText(requireContext(), R.string.screen_on_notification_permission, Toast.LENGTH_LONG).show()
-                refreshScreenOnDisplay()
-            }
-        }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        preferencesRepository = FocusRepository(requireContext().applicationContext)
-    }
 
     override fun contentContainer(view: View): LinearLayout {
         todayDate = view.findViewById(R.id.todayActivitiesDate)
         tasksContainer = view.findViewById(R.id.todayTasksContainer)
-        focusSwitch = view.findViewById(R.id.lockScreenFocusSwitch)
         return tasksContainer
-    }
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-        view.findViewById<Button>(R.id.editActivitiesButton).setOnClickListener {
-            startActivity(Intent(requireContext(), EditPrioritiesActivity::class.java))
-        }
-        view.findViewById<Button>(R.id.openDailyDisplayButton).setOnClickListener {
-            startActivity(Intent(requireContext(), MainActivity::class.java))
-        }
-        focusSwitch.setOnCheckedChangeListener { _, enabled ->
-            if (!updatingFocusSwitch) toggleScreenOnDisplay(enabled)
-        }
-        refreshScreenOnDisplay()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::focusSwitch.isInitialized) refreshScreenOnDisplay()
     }
 
     override fun refreshActivitiesContent() {
@@ -179,19 +157,16 @@ class ActivitiesTodayFragment : ActivitiesContentFragment(R.layout.fragment_acti
                 val repository = ActivitiesRepository(database)
                 activitiesRepository = repository
                 val today = LocalDate.now()
-                todayDate.text = today.format(
-                    DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()),
-                )
+                todayDate.text = today.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.getDefault()))
                 tasksContainer.removeAllViews()
                 ActivityCategory.entries.forEach { category ->
-                    tasksContainer.addView(sectionTitle(getString(category.titleResource())))
+                    tasksContainer.addView(sectionTitle(getString(category.titleResource())).apply {
+                        isClickable = true
+                        setOnClickListener { openCategory(category) }
+                    })
                     val task = repository.getNextPendingTask(category)
                     if (task == null) {
-                        tasksContainer.addView(message(R.string.activities_no_pending_task))
-                        tasksContainer.addView(Button(requireContext()).apply {
-                            setText(R.string.activities_manage_category)
-                            setOnClickListener { openCategory(category) }
-                        }, cardParams())
+                        tasksContainer.addView(subtleMessage(R.string.activities_no_pending_task))
                     } else {
                         val card = ActivityTaskCard(
                             context = requireContext(),
@@ -245,113 +220,13 @@ class ActivitiesTodayFragment : ActivitiesContentFragment(R.layout.fragment_acti
         }
     }
 
-    private fun refreshScreenOnDisplay() {
-        val root = view ?: return
-        val status = root.findViewById<TextView>(R.id.screenOnStatus)
-        val supported = Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM
-        if (
-            preferencesRepository.isScreenOnDisplayEnabled() &&
-            (!supported || !hasScreenOnPermissions())
-        ) {
-            requireContext().stopService(Intent(requireContext(), ScreenOnDisplayService::class.java))
-            preferencesRepository.setScreenOnDisplayEnabled(false)
-        }
-        if (!supported) {
-            root.findViewById<View>(R.id.screenOnSetupCard).visibility = View.GONE
-        } else {
-            root.findViewById<View>(R.id.screenOnSetupCard).visibility = View.VISIBLE
-            updatingFocusSwitch = true
-            focusSwitch.isChecked = preferencesRepository.isScreenOnDisplayEnabled()
-            updatingFocusSwitch = false
-            status.setText(
-                if (focusSwitch.isChecked) R.string.screen_on_enabled else R.string.screen_on_disabled,
-            )
-        }
-    }
-
-    private fun toggleScreenOnDisplay(enabled: Boolean) {
-        if (!enabled) {
-            if (!preferencesRepository.isScreenOnDisplayEnabled()) return
-            if (preferencesRepository.setScreenOnDisplayEnabled(false)) {
-                requireContext().stopService(Intent(requireContext(), ScreenOnDisplayService::class.java))
-                refreshScreenOnDisplay()
-            } else {
-                showSetupError()
-            }
-            return
-        }
-        if (!preferencesRepository.isScreenOnDisplayEnabled()) continueScreenOnSetup()
-    }
-
-    private fun continueScreenOnSetup() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-        if (!Settings.canDrawOverlays(requireContext())) {
-            overlaySettingsLauncher.launch(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${requireContext().packageName}"),
-                ),
-            )
-            return
-        }
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        enableScreenOnDisplay()
-    }
-
-    private fun enableScreenOnDisplay() {
-        if (!Settings.canDrawOverlays(requireContext())) {
-            Toast.makeText(requireContext(), R.string.screen_on_overlay_permission, Toast.LENGTH_LONG).show()
-            return
-        }
-        if (!preferencesRepository.setScreenOnDisplayEnabled(true)) {
-            showSetupError()
-            return
-        }
-        try {
-            ContextCompat.startForegroundService(
-                requireContext(),
-                Intent(requireContext(), ScreenOnDisplayService::class.java),
-            )
-            refreshScreenOnDisplay()
-        } catch (exception: SecurityException) {
-            preferencesRepository.setScreenOnDisplayEnabled(false)
-            showSetupError()
-        } catch (exception: IllegalStateException) {
-            preferencesRepository.setScreenOnDisplayEnabled(false)
-            showSetupError()
-        }
-    }
-
-    private fun showSetupError() {
-        Toast.makeText(requireContext(), R.string.screen_on_setup_failed, Toast.LENGTH_LONG).show()
-        refreshScreenOnDisplay()
-    }
-
-    private fun hasScreenOnPermissions(): Boolean =
-        Settings.canDrawOverlays(requireContext()) &&
-            (
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(
-                        requireContext(),
-                        Manifest.permission.POST_NOTIFICATIONS,
-                    ) == PackageManager.PERMISSION_GRANTED
-                )
-
 }
 
 class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_activities_content) {
     private lateinit var category: ActivityCategory
     private var repository: ActivitiesRepository? = null
     private var currentTasks: List<ActivityTaskModel> = emptyList()
-    private var editorOpen = false
-    private var editingTaskId: String? = null
+    private var completedExpanded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -387,61 +262,83 @@ class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_a
 
     private fun renderCategoryTasks() {
         content.removeAllViews()
-        content.addView(sectionTitle(getString(category.titleResource())))
-        content.addView(Button(requireContext()).apply {
-            setText(R.string.activity_task_add)
-            setOnClickListener {
-                editorOpen = true
-                editingTaskId = null
-                renderCategoryTasks()
-            }
-        }, cardParams())
-
-        if (editorOpen) {
-            val task = editingTaskId?.let { id -> currentTasks.firstOrNull { it.id == id } }
-            if (editingTaskId != null && task == null) {
-                editorOpen = false
-                editingTaskId = null
-                content.addView(message(R.string.activity_task_missing))
-            } else {
-                content.addView(createTaskEditor(task), cardParams())
-            }
+        val categoryHeader = LinearLayout(requireContext()).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            orientation = LinearLayout.HORIZONTAL
         }
+        categoryHeader.addView(
+            iconButton(requireContext(), R.drawable.ic_add, R.string.activity_task_add) {
+                showTaskEditor(null)
+            },
+        )
+        content.addView(categoryHeader, cardParams())
 
         val pending = currentTasks.filterNot { it.completed }
         val completed = currentTasks.filter { it.completed }
         content.addView(sectionTitle(getString(R.string.activity_tasks_pending)))
         if (pending.isEmpty()) {
-            content.addView(message(R.string.activity_tasks_empty))
+            content.addView(subtleMessage(R.string.activity_tasks_empty))
         } else {
             pending.forEach { task ->
                 content.addView(createTaskCard(task).view, cardParams())
             }
         }
-        content.addView(sectionTitle(getString(R.string.activity_tasks_completed)))
-        if (completed.isEmpty()) {
-            content.addView(message(R.string.activity_tasks_no_completed))
-        } else {
+        val completedHeader = LinearLayout(requireContext()).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            isClickable = true
+            isFocusable = true
+        }
+        completedHeader.addView(
+            sectionTitle(getString(R.string.activity_tasks_completed_count, completed.size)),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        completedHeader.addView(
+            iconButton(
+                requireContext(),
+                if (completedExpanded) R.drawable.ic_expand_less else R.drawable.ic_expand_more,
+                if (completedExpanded) R.string.activity_tasks_collapse else R.string.activity_tasks_expand,
+            ) {
+                completedExpanded = !completedExpanded
+                renderCategoryTasks()
+            },
+        )
+        completedHeader.setOnClickListener {
+            completedExpanded = !completedExpanded
+            renderCategoryTasks()
+        }
+        content.addView(completedHeader, cardParams())
+        if (completedExpanded && completed.isNotEmpty()) {
             completed.forEach { task ->
                 content.addView(createTaskCard(task).view, cardParams())
             }
+        } else if (completedExpanded) {
+            content.addView(subtleMessage(R.string.activity_tasks_no_completed))
         }
     }
 
-    private fun createTaskEditor(task: ActivityTaskModel?): View {
+    private fun showTaskEditor(task: ActivityTaskModel?) {
         val context = requireContext()
+        val dialog = BottomSheetDialog(context)
         val editor = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.rounded_card)
-            setPadding(context.dp(14), context.dp(14), context.dp(14), context.dp(14))
+            setPadding(context.dp(20), context.dp(18), context.dp(20), context.dp(24))
         }
-        val titleInput = EditText(context).apply {
+        editor.addView(sectionTitle(getString(if (task == null) R.string.activity_task_add else R.string.activity_task_edit)))
+        val titleLayout = TextInputLayout(context).apply {
             hint = getString(R.string.activity_task_title_hint)
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        }
+        val titleInput = TextInputEditText(context).apply {
             setText(task?.title.orEmpty())
             isSingleLine = true
         }
-        val descriptionInput = EditText(context).apply {
+        titleLayout.addView(titleInput)
+        val descriptionLayout = TextInputLayout(context).apply {
             hint = getString(R.string.activity_task_description_hint)
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        }
+        val descriptionInput = TextInputEditText(context).apply {
             setText(task?.description.orEmpty())
             minLines = 2
             maxLines = 4
@@ -449,71 +346,84 @@ class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_a
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
+        descriptionLayout.addView(descriptionInput)
         var dueDate = task?.dueDate
+        var updateDueDateLabel: () -> Unit = {}
         val dueDateText = TextView(context).apply {
             setTextColor(context.getColor(R.color.text_secondary))
             textSize = 14f
+            text = dueDate?.let { getString(R.string.activity_task_due_date, formatDate(it)) }
+                ?: getString(R.string.activity_task_no_due_date)
         }
-        fun updateDueDateLabel() {
+        val clearDateButton = iconButton(context, R.drawable.ic_clear, R.string.activity_task_clear_due_date) {
+            dueDate = null
+            updateDueDateLabel()
+        }.apply {
+            visibility = if (dueDate == null) View.GONE else View.VISIBLE
+        }
+        updateDueDateLabel = {
             dueDateText.text = dueDate?.let {
                 getString(R.string.activity_task_due_date, formatDate(it))
             } ?: getString(R.string.activity_task_no_due_date)
+            clearDateButton.visibility = if (dueDate == null) View.GONE else View.VISIBLE
         }
         updateDueDateLabel()
-        val dueDateButtons = LinearLayout(context).apply {
+        val dateRow = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
         }
-        dueDateButtons.addView(Button(context).apply {
-            setText(R.string.activity_task_choose_due_date)
-            setOnClickListener {
-                val initial = dueDate ?: LocalDate.now()
-                DatePickerDialog(
-                    context,
-                    { _, year, month, day ->
-                        dueDate = LocalDate.of(year, month + 1, day)
-                        updateDueDateLabel()
-                    },
-                    initial.year,
-                    initial.monthValue - 1,
-                    initial.dayOfMonth,
-                ).show()
-            }
-        })
-        dueDateButtons.addView(Button(context).apply {
-            setText(R.string.activity_task_clear_due_date)
-            setOnClickListener {
-                dueDate = null
+        dateRow.addView(dueDateText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        dateRow.addView(iconButton(context, R.drawable.ic_calendar, R.string.activity_task_choose_due_date) {
+            val initialSelection = dueDate?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli()
+                ?: MaterialDatePicker.todayInUtcMilliseconds()
+            val datePicker = MaterialDatePicker.Builder.datePicker()
+                .setTitleText(getString(R.string.activity_task_choose_due_date))
+                .setSelection(initialSelection)
+                .build()
+            datePicker.addOnPositiveButtonClickListener { selection ->
+                dueDate = Instant.ofEpochMilli(selection).atZone(ZoneOffset.UTC).toLocalDate()
                 updateDueDateLabel()
             }
+            datePicker.show(parentFragmentManager, "activity-task-date-picker")
         })
+        dateRow.addView(clearDateButton)
         val actions = LinearLayout(context).apply {
-            gravity = Gravity.END
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
         }
-        actions.addView(Button(context).apply {
-            setText(R.string.activity_task_cancel)
-            setOnClickListener {
-                editorOpen = false
-                editingTaskId = null
-                renderCategoryTasks()
-            }
+        actions.addView(taskActionButton(
+            context = context,
+            icon = R.drawable.ic_clear,
+            description = R.string.activity_task_cancel,
+            backgroundColor = context.getColor(R.color.action_neutral),
+            iconColor = context.getColor(R.color.text_secondary),
+        ) {
+            dialog.dismiss()
         })
-        actions.addView(Button(context).apply {
-            setText(R.string.activity_task_save)
-            setOnClickListener {
-                val title = titleInput.text.toString()
-                if (title.isBlank()) {
-                    titleInput.error = getString(R.string.activity_task_title_required)
-                    return@setOnClickListener
-                }
-                saveTask(task, title, descriptionInput.text.toString(), dueDate)
+        actions.addView(taskActionButton(
+            context = context,
+            icon = R.drawable.ic_check_circle,
+            description = R.string.activity_task_save,
+            backgroundColor = context.getColor(R.color.action_positive_background),
+            iconColor = context.getColor(R.color.action_on_accent),
+        ) {
+            val title = titleInput.text?.toString().orEmpty()
+            if (title.isBlank()) {
+                titleLayout.error = getString(R.string.activity_task_title_required)
+                return@taskActionButton
             }
+            saveTask(task, title, descriptionInput.text?.toString().orEmpty(), dueDate, dialog)
+        }.apply {
+            val params = layoutParams as LinearLayout.LayoutParams
+            params.marginStart = context.dp(12)
+            layoutParams = params
         })
-        editor.addView(titleInput)
-        editor.addView(descriptionInput, editorChildParams(context, top = 6))
-        editor.addView(dueDateText, editorChildParams(context, top = 8))
-        editor.addView(dueDateButtons)
-        editor.addView(actions)
-        return editor
+        editor.addView(titleLayout)
+        editor.addView(descriptionLayout, editorChildParams(context, top = 10))
+        editor.addView(dateRow, editorChildParams(context, top = 8))
+        editor.addView(actions, editorChildParams(context, top = 8))
+        dialog.setContentView(editor)
+        dialog.show()
     }
 
     private fun saveTask(
@@ -521,6 +431,7 @@ class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_a
         title: String,
         description: String,
         dueDate: LocalDate?,
+        dialog: BottomSheetDialog,
     ) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
@@ -530,8 +441,7 @@ class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_a
                 } else {
                     activitiesRepository.updateTask(task.id, title, description, dueDate)
                 }
-                editorOpen = false
-                editingTaskId = null
+                dialog.dismiss()
                 loadCategoryTasks()
             } catch (exception: CancellationException) {
                 throw exception
@@ -545,16 +455,12 @@ class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_a
         ActivityTaskCard(
             context = requireContext(),
             task = task,
-            showComplete = !task.completed,
+            showComplete = true,
             showEdit = true,
             showDelete = true,
             showManage = false,
             onComplete = { completeTask(task.id) },
-            onEdit = {
-                editorOpen = true
-                editingTaskId = task.id
-                renderCategoryTasks()
-            },
+            onEdit = { showTaskEditor(task) },
             onDelete = { confirmDeleteTask(task) },
             onManage = {},
         )
@@ -598,8 +504,6 @@ class ActivitiesCategoryFragment : ActivitiesContentFragment(R.layout.fragment_a
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 (repository ?: error("Activity tasks are not loaded.")).deleteTask(taskId)
-                editorOpen = false
-                editingTaskId = null
                 loadCategoryTasks()
             } catch (exception: CancellationException) {
                 throw exception
@@ -660,6 +564,13 @@ abstract class ActivitiesContentFragment(layoutResource: Int) : Fragment(layoutR
         setPadding(requireContext().dp(4), requireContext().dp(7), requireContext().dp(4), requireContext().dp(7))
     }
 
+    protected fun subtleMessage(textResource: Int) = TextView(requireContext()).apply {
+        setText(textResource)
+        setTextColor(requireContext().getColor(R.color.text_secondary))
+        textSize = 13f
+        setPadding(requireContext().dp(4), requireContext().dp(2), requireContext().dp(4), requireContext().dp(6))
+    }
+
     protected fun showLoadError(textResource: Int, retry: () -> Unit) {
         content.removeAllViews()
         content.addView(message(textResource))
@@ -703,64 +614,134 @@ internal class ActivityTaskCard(
     val view = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundResource(R.drawable.rounded_card)
-        setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
-        addView(TextView(context).apply {
-            text = task.title
-            setTextColor(context.getColor(R.color.text_primary))
-            textSize = 16f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        })
+        setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
+        val header = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        header.addView(
+            TextView(context).apply {
+                text = task.title
+                setTextColor(context.getColor(R.color.text_primary))
+                textSize = 16f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        if (showComplete) {
+            val completed = task.completed
+            header.addView(iconButton(
+                context = context,
+                icon = if (completed) R.drawable.ic_check_circle else R.drawable.ic_check_circle_outline,
+                description = if (completed) R.string.activity_task_completed else R.string.activity_task_complete,
+                onClick = onComplete,
+            ).apply {
+                isEnabled = !completed
+            })
+        }
+        if (showManage || showEdit || showDelete) {
+            val menuButton = iconButton(
+                context = context,
+                icon = R.drawable.ic_more_vertical,
+                description = R.string.activity_task_manage,
+                onClick = {},
+            )
+            header.addView(menuButton)
+            menuButton.setOnClickListener {
+                PopupMenu(context, menuButton).apply {
+                    if (showManage) {
+                        menu.add(0, MENU_MANAGE, 0, R.string.activities_manage_category)
+                    } else {
+                        if (showEdit) menu.add(0, MENU_EDIT, 0, R.string.activity_task_edit)
+                        if (showDelete) menu.add(0, MENU_DELETE, 1, R.string.activity_task_delete)
+                    }
+                    setOnMenuItemClickListener { item ->
+                        when (item.itemId) {
+                            MENU_MANAGE -> onManage()
+                            MENU_EDIT -> onEdit()
+                            MENU_DELETE -> onDelete()
+                        }
+                        true
+                    }
+                }.show()
+            }
+        }
+        addView(header)
         if (task.description.isNotBlank()) {
             addView(TextView(context).apply {
                 text = task.description
                 setTextColor(context.getColor(R.color.text_secondary))
                 textSize = 14f
-                setPadding(0, context.dp(4), 0, 0)
+                setPadding(0, context.dp(2), 0, 0)
             })
         }
-        val metadata = mutableListOf(
-            context.getString(R.string.activity_task_created_date, formatTimestamp(task.createdAtEpoch)),
-        )
-        task.dueDate?.let { metadata += context.getString(R.string.activity_task_due_date, formatDate(it)) }
-        task.completedAtEpoch?.let {
-            metadata += context.getString(R.string.activity_task_completed_date, formatTimestamp(it))
-        }
-        addView(TextView(context).apply {
-            text = metadata.joinToString("\n")
-            setTextColor(context.getColor(R.color.text_secondary))
-            textSize = 12f
-            setPadding(0, context.dp(6), 0, 0)
-        })
-        val actions = LinearLayout(context).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            orientation = LinearLayout.HORIZONTAL
-        }
-        if (showComplete) {
-            actions.addView(Button(context).apply {
-                setText(R.string.activity_task_complete)
-                setOnClickListener { onComplete() }
+        task.dueDate?.let { dueDate ->
+            val dueDateRow = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, context.dp(5), 0, 0)
+            }
+            dueDateRow.addView(android.widget.ImageView(context).apply {
+                setImageResource(R.drawable.ic_event)
+                contentDescription = null
+            }, LinearLayout.LayoutParams(context.dp(16), context.dp(16)))
+            dueDateRow.addView(TextView(context).apply {
+                text = context.getString(R.string.activity_task_due_date, formatDate(dueDate))
+                setTextColor(context.getColor(R.color.text_secondary))
+                textSize = 12f
+                setPadding(context.dp(5), 0, 0, 0)
             })
+            addView(dueDateRow)
         }
-        if (showManage) {
-            actions.addView(Button(context).apply {
-                setText(R.string.activities_manage_category)
-                setOnClickListener { onManage() }
-            })
-        }
-        if (showEdit) {
-            actions.addView(Button(context).apply {
-                setText(R.string.activity_task_edit)
-                setOnClickListener { onEdit() }
-            })
-        }
-        if (showDelete) {
-            actions.addView(Button(context).apply {
-                setText(R.string.activity_task_delete)
-                setOnClickListener { onDelete() }
-            })
-        }
-        addView(actions)
     }
+
+    private companion object {
+        const val MENU_MANAGE = 1
+        const val MENU_EDIT = 2
+        const val MENU_DELETE = 3
+    }
+}
+
+private fun iconButton(
+    context: android.content.Context,
+    icon: Int,
+    description: Int,
+    onClick: () -> Unit,
+) = ImageButton(context).apply {
+    layoutParams = LinearLayout.LayoutParams(context.dp(48), context.dp(48))
+    val background = TypedValue()
+    context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, background, true)
+    setBackgroundResource(background.resourceId)
+    setImageResource(icon)
+    contentDescription = context.getString(description)
+    setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+    setOnClickListener { onClick() }
+}
+
+private fun taskActionButton(
+    context: android.content.Context,
+    icon: Int,
+    description: Int,
+    backgroundColor: Int,
+    iconColor: Int,
+    onClick: () -> Unit,
+) = ImageButton(context).apply {
+    layoutParams = LinearLayout.LayoutParams(context.dp(48), context.dp(48))
+    val fill = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(backgroundColor)
+    }
+    background = android.graphics.drawable.RippleDrawable(
+        ColorStateList.valueOf(context.getColor(R.color.action_ripple)),
+        fill,
+        null,
+    )
+    setImageResource(icon)
+    imageTintList = ColorStateList.valueOf(iconColor)
+    contentDescription = context.getString(description)
+    TooltipCompat.setTooltipText(this, context.getString(description))
+    setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
+    setOnClickListener { onClick() }
 }
 
 private fun ActivityCategory.titleResource(): Int = when (this) {
@@ -771,12 +752,7 @@ private fun ActivityCategory.titleResource(): Int = when (this) {
 }
 
 private fun formatDate(date: LocalDate): String =
-    date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()))
-
-private fun formatTimestamp(epoch: Long): String =
-    Instant.ofEpochMilli(epoch)
-        .atZone(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a", Locale.getDefault()))
+    date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.getDefault()))
 
 private fun android.content.Context.dp(value: Int): Int =
     (value * resources.displayMetrics.density).toInt()

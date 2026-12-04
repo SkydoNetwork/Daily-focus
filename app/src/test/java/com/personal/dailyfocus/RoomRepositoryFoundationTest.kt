@@ -13,6 +13,7 @@ import com.personal.dailyfocus.migration.LegacyMigrationException
 import com.personal.dailyfocus.repository.ActivitiesRepository
 import com.personal.dailyfocus.repository.ActivityCategory
 import com.personal.dailyfocus.repository.AnalyticsRepository
+import com.personal.dailyfocus.repository.CuratedVocabularyCandidateModel
 import com.personal.dailyfocus.repository.NotificationsRepository
 import com.personal.dailyfocus.repository.ReportsRepository
 import com.personal.dailyfocus.repository.VocabularyFormModel
@@ -223,6 +224,36 @@ class RoomRepositoryFoundationTest {
                 .intersect(secondDay.words.map { it.id }.toSet())
                 .isEmpty(),
         )
+    }
+
+    @Test
+    fun dailySelectionUsesRankedCuratedCandidatesAndPreservesSavedHistory() = runBlocking {
+        val legacyWords = listOf("LEGACY_ONE", "LEGACY_TWO", "LEGACY_THREE").map { word ->
+            val id = vocabularyRepository.upsertEntry(word, "Meaning of $word", "Example of $word")
+            VocabularyWordModel(id = id, word = word, meaning = "Meaning of $word")
+        }
+        vocabularyRepository.saveWord(legacyWords.first().id)
+        val historyDate = LocalDate.of(2026, 11, 5)
+        vocabularyRepository.saveDailySelection(historyDate, legacyWords)
+
+        val candidates = (1..6).map { index ->
+            CuratedVocabularyCandidateModel(
+                word = "rankedword$index",
+                frequencyRank = 200 + index,
+                practicalityScore = 100.0 - index,
+            )
+        }
+        vocabularyRepository.storeCuratedPool("curated-selection-test", candidates)
+
+        val firstDay = vocabularyRepository.getOrCreateDailySelection(historyDate.plusDays(1))
+        val secondDay = vocabularyRepository.getOrCreateDailySelection(historyDate.plusDays(2))
+
+        assertTrue(firstDay.words.all { it.word in candidates.map(CuratedVocabularyCandidateModel::word) })
+        assertTrue(secondDay.words.all { it.word in candidates.map(CuratedVocabularyCandidateModel::word) })
+        assertTrue(firstDay.words.map { it.id }.toSet().intersect(secondDay.words.map { it.id }.toSet()).isEmpty())
+        assertTrue(firstDay.words.all { it.meaning.isBlank() && it.definitions.isEmpty() })
+        assertTrue(vocabularyRepository.isWordSaved(legacyWords.first().id))
+        assertTrue(vocabularyRepository.getVocabularyHistory().any { it.date == historyDate })
     }
 
     @Test

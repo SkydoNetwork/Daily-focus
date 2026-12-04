@@ -24,7 +24,12 @@ object VocabularyQuizBuilder {
         maximumQuestions: Int = 10,
     ): List<VocabularyQuizQuestion> {
         require(maximumQuestions > 0) { "A vocabulary test must allow at least one question." }
-        val words = savedWords.distinctBy { it.word.normalizedWord() }
+        val words = savedWords
+            .filter {
+                it.dictionaryCacheStatus == "success" &&
+                    it.primaryDefinition != null
+            }
+            .distinctBy { it.word.normalizedWord() }
         if (words.isEmpty()) return emptyList()
 
         val questions = mutableListOf<VocabularyQuizQuestion>()
@@ -53,9 +58,7 @@ object VocabularyQuizBuilder {
                 }
             }
 
-            val example = word.definitions.firstNotNullOfOrNull { item ->
-                item.example?.takeIf(String::isNotBlank)
-            } ?: word.example.takeIf(String::isNotBlank)
+            val example = word.primaryDefinition?.example?.takeIf(String::isNotBlank)
             if (example != null) {
                 val target = Regex("\\b${Regex.escape(word.word)}\\b", RegexOption.IGNORE_CASE)
                 if (target.containsMatchIn(example)) {
@@ -122,8 +125,7 @@ object VocabularyQuizBuilder {
     }
 
     private fun storedDefinition(word: VocabularyWordModel): String? =
-        word.definitions.firstOrNull { it.definition.isNotBlank() }?.definition
-            ?: word.meaning.takeIf(String::isNotBlank)
+        word.primaryDefinition?.definition
 
     private fun String.normalizedWord(): String = trim().uppercase(Locale.ROOT)
 

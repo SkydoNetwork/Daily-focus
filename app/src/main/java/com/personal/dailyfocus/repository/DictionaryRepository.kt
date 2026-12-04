@@ -37,6 +37,7 @@ sealed interface DictionaryDataState {
 class DictionaryRepository(
     private val database: DailyFocusDatabase,
     private val apiService: DictionaryApiService,
+    private val onDictionaryUpdated: () -> Unit = {},
     private val nowEpochProvider: () -> Long = System::currentTimeMillis,
 ) {
     private val vocabularyRepository = VocabularyRepository(database)
@@ -64,7 +65,11 @@ class DictionaryRepository(
         val mutex = wordLocks.computeIfAbsent(normalized) { Mutex() }
         mutex.withLock {
             val existingEntry = entryDao.findByNormalizedWord(normalized)
-            val cached = vocabularyRepository.findByWord(normalized)
+            val storedWord = vocabularyRepository.findByWord(normalized)
+            val cached = storedWord?.takeIf { word ->
+                word.dictionaryCacheStatus == CACHE_SUCCESS &&
+                    word.definitions.any { it.definition.isNotBlank() }
+            }
             val now = nowEpochProvider()
             val cacheAge = existingEntry?.apiLastFetchedAtEpoch?.let { now - it }
 
@@ -72,10 +77,11 @@ class DictionaryRepository(
                 !forceRefresh &&
                 existingEntry?.apiCacheStatus == CACHE_SUCCESS &&
                 existingEntry.apiPayloadJson != null &&
+                cached != null &&
                 cacheAge != null &&
                 cacheAge in 0..CACHE_TTL_MS
             ) {
-                emit(DictionaryDataState.Available(cached ?: error("Cached vocabulary entry is missing."), true))
+                emit(DictionaryDataState.Available(cached, true))
                 return@withLock
             }
             if (
@@ -100,9 +106,9 @@ class DictionaryRepository(
                 is DictionaryApiResult.Success -> {
                     if (
                         !response.entry.word.equals(word.trim(), ignoreCase = true) ||
-                        (response.entry.meanings.none { it.definitions.isNotEmpty() } &&
-                        response.entry.phonetic == null &&
-                        response.entry.audioUrl == null)
+                        response.entry.meanings.none { meaning ->
+                            meaning.definitions.any { it.definition.isNotBlank() }
+                        }
                     ) {
                         emit(
                             DictionaryDataState.Unavailable(
@@ -114,6 +120,7 @@ class DictionaryRepository(
                         )
                     } else {
                         cacheResponse(response.entry, response.rawPayload)
+                        onDictionaryUpdated()
                         val updated = vocabularyRepository.findByWord(response.entry.word)
                             ?: error("Cached dictionary entry '${response.entry.word}' could not be read.")
                         emit(DictionaryDataState.Available(updated, false))
@@ -145,14 +152,23 @@ class DictionaryRepository(
         val fetchedAt = nowEpochProvider()
         database.withTransaction {
             val existing = entryDao.findByNormalizedWord(normalized)
-            val firstDefinition = response.meanings
-                .firstNotNullOfOrNull { it.definitions.firstOrNull() }
+            val definitions = response.meanings.flatMap { meaning ->
+                meaning.definitions.map { definition ->
+                    VocabularyDefinitionModel(
+                        partOfSpeech = meaning.partOfSpeech,
+                        definition = definition.definition,
+                        example = definition.example?.takeIf(String::isNotBlank),
+                    )
+                }
+            }
+            val primaryDefinition = VocabularyDefinitionSelector.select(response.word, definitions)
+                ?: error("A successful dictionary response must contain a definition.")
             val entryId = existing?.id ?: entryDao.insert(
                 VocabularyEntryEntity(
                     word = response.word,
                     normalizedWord = normalized,
-                    meaning = firstDefinition?.definition.orEmpty(),
-                    exampleSentence = firstDefinition?.example.orEmpty(),
+                    meaning = primaryDefinition.definition,
+                    exampleSentence = primaryDefinition.example.orEmpty(),
                     source = SOURCE_DICTIONARY_API,
                 ),
             ).takeIf { it > 0 } ?: entryDao.findByNormalizedWord(normalized)?.id
@@ -160,31 +176,28 @@ class DictionaryRepository(
 
             entryDao.updateDictionaryCache(
                 entryId = entryId,
-                meaning = firstDefinition?.definition ?: existing?.meaning.orEmpty(),
-                exampleSentence = firstDefinition?.example ?: existing?.exampleSentence.orEmpty(),
-                partOfSpeech = response.meanings.firstOrNull { it.definitions.isNotEmpty() }?.partOfSpeech,
+                meaning = primaryDefinition.definition,
+                exampleSentence = primaryDefinition.example.orEmpty(),
+                partOfSpeech = primaryDefinition.partOfSpeech,
                 pronunciation = response.phonetic,
                 audioUrl = response.audioUrl,
                 apiPayloadJson = rawPayload,
                 fetchedAtEpoch = fetchedAt,
             )
             entryDao.clearDefinitions(entryId)
-            val definitions = response.meanings.flatMap { meaning ->
-                meaning.definitions.map { definition ->
-                    meaning.partOfSpeech to definition
-                }
-            }
             entryDao.insertDefinitions(
-                definitions.mapIndexed { index, (partOfSpeech, definition) ->
+                definitions.mapIndexed { index, definition ->
                     VocabularyDefinitionEntity(
                         entryId = entryId,
                         displayOrder = index,
-                        partOfSpeech = partOfSpeech,
+                        partOfSpeech = definition.partOfSpeech,
                         definition = definition.definition,
                         exampleSentence = definition.example,
                     )
                 },
             )
+            entryDao.clearSynonyms(entryId)
+            entryDao.clearAntonyms(entryId)
             entryDao.insertSynonyms(
                 response.synonyms.distinct().map { synonym ->
                     VocabularySynonymEntity(entryId = entryId, synonym = synonym)

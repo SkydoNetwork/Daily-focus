@@ -97,6 +97,19 @@ class FocusRepository(
     fun setScreenOnDisplayEnabled(enabled: Boolean): Boolean =
         prefs.edit().putBoolean(KEY_SCREEN_ON_DISPLAY_ENABLED, enabled).commit()
 
+    fun getProfileName(): String = prefs.getString(KEY_PROFILE_NAME, "").orEmpty()
+
+    fun setProfileName(name: String): Boolean =
+        prefs.edit().putString(KEY_PROFILE_NAME, name.trim()).commit()
+
+    fun getProfileImagePath(): String? =
+        prefs.getString(KEY_PROFILE_IMAGE_PATH, null)?.takeIf { it.isNotBlank() }
+
+    fun setProfileImagePath(path: String?): Boolean =
+        prefs.edit().putString(KEY_PROFILE_IMAGE_PATH, path).commit()
+
+    fun hasProfile(): Boolean = getProfileName().isNotBlank()
+
     fun getPriorityDescription(key: String): String = activityDescriptions.get(key)
 
     fun savePriorityDescriptions(descriptions: Map<String, String>): Boolean =
@@ -112,43 +125,19 @@ class FocusRepository(
         const val KEY_SCREEN_ON_DISPLAY_ENABLED = "screen_on_display_enabled"
         const val KEY_DAILY_HISTORY = "daily_vocabulary_history"
         const val KEY_SAVED_WORDS = "saved_vocabulary_words"
+        const val KEY_PROFILE_NAME = "profile_name"
+        const val KEY_PROFILE_IMAGE_PATH = "profile_image_path"
 
         internal val vocabulary = listOf(
-        VocabularyWord("METICULOUS", "Paying careful attention to details.", "She is meticulous when reviewing her work."),
-        VocabularyWord("RESILIENT", "Able to recover quickly from difficulties.", "He remained resilient after the setback."),
-        VocabularyWord("ARTICULATE", "Able to express ideas clearly.", "She articulated her opinion confidently."),
-        VocabularyWord("PRAGMATIC", "Dealing with things sensibly and realistically.", "He took a pragmatic approach to the problem."),
-        VocabularyWord("CURIOUS", "Eager to learn or know something.", "The curious student asked many questions."),
-        VocabularyWord("VIGOROUS", "Full of energy and strength.", "The team made a vigorous effort to finish on time."),
-        VocabularyWord("PERSUASIVE", "Good at convincing others.", "Her persuasive speech won support."),
-        VocabularyWord("THOUGHTFUL", "Showing consideration for others.", "He gave a thoughtful response."),
-        VocabularyWord("CONCISE", "Expressing much in a few words.", "Her summary was clear and concise."),
-        VocabularyWord("RESOURCEFUL", "Able to find quick and clever solutions.", "He was resourceful during the outage."),
-        VocabularyWord("ENTHUSIASTIC", "Showing energetic excitement.", "She was enthusiastic about the new project."),
-        VocabularyWord("STEADFAST", "Very loyal or determined.", "He stayed steadfast through the challenge."),
-        VocabularyWord("EMPATHETIC", "Showing understanding and compassion.", "The manager was empathetic and patient."),
-        VocabularyWord("COHERENT", "Logical and easy to understand.", "Her argument was coherent and well structured."),
-        VocabularyWord("INNOVATIVE", "Introducing new ideas or methods.", "The team had an innovative solution."),
-        VocabularyWord("CANDID", "Honest and straightforward.", "His candid feedback was useful."),
-        VocabularyWord("BALANCED", "Well proportioned and calm.", "She maintained a balanced perspective."),
-        VocabularyWord("INSIGHTFUL", "Having deep understanding.", "His insightful comment clarified the issue."),
-        VocabularyWord("FOCUSED", "Concentrating clearly on one objective.", "She stayed focused during the presentation."),
-        VocabularyWord("ADAPTABLE", "Able to change easily to suit conditions.", "The team was adaptable to new demands."),
-        VocabularyWord("DISCIPLINED", "Showing control and self-mastery.", "He is disciplined about his routine."),
-        VocabularyWord("REFLECTIVE", "Thoughtful and contemplative.", "She was reflective after the meeting."),
-        VocabularyWord("VIVID", "Producing strong, clear images.", "The story had a vivid description."),
-        VocabularyWord("PRECISION", "The quality of being exact and accurate.", "The report needed more precision."),
-        VocabularyWord("TACTFUL", "Showing sensitivity and good judgment.", "She was tactful in a difficult conversation."),
-        VocabularyWord("FLEXIBLE", "Able to bend or change without breaking.", "The plan remained flexible."),
-        VocabularyWord("ELOQUENT", "Fluent and persuasive in speaking or writing.", "His eloquent speech inspired the team."),
-        VocabularyWord("PERSISTENT", "Continuing steadily despite difficulties.", "Her persistent efforts paid off."),
-        VocabularyWord("ADEPT", "Very skilled and competent.", "He is adept at explaining technical ideas."),
-        VocabularyWord("STRATEGIC", "Relating to long-term planning.", "The leadership team made a strategic decision."),
-        VocabularyWord("SINCERE", "Honest and genuine.", "His sincere apology was appreciated."),
-        VocabularyWord("EFFICIENT", "Working in a well-organized and productive way.", "This process is more efficient than before."),
-        VocabularyWord("DYNAMIC", "Full of energy and activity.", "The market is highly dynamic."),
-        VocabularyWord("CLARITY", "The quality of being easy to understand.", "Clarity is essential in communication."),
-        )
+            "METICULOUS", "RESILIENT", "ARTICULATE", "PRAGMATIC", "CURIOUS", "VIGOROUS",
+            "PERSUASIVE", "THOUGHTFUL", "CONCISE", "RESOURCEFUL", "ENTHUSIASTIC",
+            "STEADFAST", "EMPATHETIC", "COHERENT", "INNOVATIVE", "CANDID", "BALANCED",
+            "INSIGHTFUL", "FOCUSED", "ADAPTABLE", "DISCIPLINED", "REFLECTIVE", "VIVID",
+            "PRECISION", "TACTFUL", "FLEXIBLE", "ELOQUENT", "PERSISTENT", "ADEPT",
+            "STRATEGIC", "SINCERE", "EFFICIENT", "DYNAMIC", "CLARITY",
+        ).map { word ->
+            VocabularyWord(word, meaning = "", example = "")
+        }
     }
 }
 

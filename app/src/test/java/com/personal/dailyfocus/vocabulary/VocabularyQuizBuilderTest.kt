@@ -85,6 +85,14 @@ class VocabularyQuizBuilderTest {
         assertTrue(questions.single().options.isEmpty())
     }
 
+    @Test
+    fun localUnverifiedDescriptionsDoNotCreateQuestions() {
+        val localWord = word("LOCAL", meaning = "Bundled definition.", example = "Bundled example.")
+            .copy(dictionaryCacheStatus = "none", definitions = emptyList())
+
+        assertTrue(VocabularyQuizBuilder.buildQuestions(listOf(localWord)).isEmpty())
+    }
+
     private fun word(
         word: String,
         meaning: String,
@@ -99,6 +107,17 @@ class VocabularyQuizBuilderTest {
         example = example,
         synonyms = synonyms,
         antonyms = antonyms,
-        definitions = definitions,
+        definitions = definitions.ifEmpty {
+            listOfNotNull(
+                meaning.takeIf(String::isNotBlank)?.let {
+                    VocabularyDefinitionModel(
+                        partOfSpeech = null,
+                        definition = it,
+                        example = example.takeIf(String::isNotBlank),
+                    )
+                },
+            )
+        },
+        dictionaryCacheStatus = "success",
     )
 }

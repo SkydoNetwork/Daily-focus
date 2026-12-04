@@ -61,9 +61,9 @@ interface VocabularyEntryDao {
         UPDATE vocabulary_entries
         SET meaning = :meaning,
             exampleSentence = :exampleSentence,
-            partOfSpeech = COALESCE(:partOfSpeech, partOfSpeech),
-            pronunciation = COALESCE(:pronunciation, pronunciation),
-            audioUrl = COALESCE(:audioUrl, audioUrl),
+            partOfSpeech = :partOfSpeech,
+            pronunciation = :pronunciation,
+            audioUrl = :audioUrl,
             apiPayloadJson = :apiPayloadJson,
             apiLastFetchedAtEpoch = :fetchedAtEpoch,
             apiCacheStatus = 'success',
@@ -108,8 +108,14 @@ interface VocabularyEntryDao {
     @Query("SELECT * FROM vocabulary_synonyms WHERE entryId = :entryId ORDER BY synonym ASC")
     suspend fun getSynonyms(entryId: Long): List<VocabularySynonymEntity>
 
+    @Query("DELETE FROM vocabulary_synonyms WHERE entryId = :entryId")
+    suspend fun clearSynonyms(entryId: Long)
+
     @Query("SELECT * FROM vocabulary_antonyms WHERE entryId = :entryId ORDER BY antonym ASC")
     suspend fun getAntonyms(entryId: Long): List<VocabularyAntonymEntity>
+
+    @Query("DELETE FROM vocabulary_antonyms WHERE entryId = :entryId")
+    suspend fun clearAntonyms(entryId: Long)
 
     @Query("SELECT * FROM vocabulary_forms WHERE entryId = :entryId ORDER BY formWord ASC")
     suspend fun getForms(entryId: Long): List<VocabularyFormEntity>
@@ -318,4 +324,25 @@ interface ReportRecordDao {
         """,
     )
     suspend fun getDailyReport(reportType: String, date: String): ReportRecordEntity?
+
+    @Query(
+        """
+        DELETE FROM report_records
+        WHERE reportType != :dailyReportType
+            OR rangeStart IS NULL
+            OR rangeStart != :currentDate
+            OR rangeEnd IS NULL
+            OR rangeEnd != :currentDate
+        """,
+    )
+    suspend fun clearHistoryExceptCurrent(dailyReportType: String, currentDate: String)
+}
+
+@Dao
+interface VocabularyVisitDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(visit: VocabularyVisitDayEntity): Long
+
+    @Query("SELECT visitDate FROM vocabulary_visit_days WHERE visitDate >= :startDate AND visitDate <= :endDate")
+    suspend fun getVisitDates(startDate: String, endDate: String): List<String>
 }

@@ -39,6 +39,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".ProfileSetupActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".WordDetailsActivity"
             android:exported="false" />
 

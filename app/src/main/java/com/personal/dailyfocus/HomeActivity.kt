@@ -1,9 +1,12 @@
 package com.personal.dailyfocus
 
 import android.os.Bundle
+import android.content.Intent
+import android.content.res.ColorStateList
 import android.widget.ImageButton
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.MenuItemCompat
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
@@ -19,6 +22,12 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val preferences = FocusRepository(applicationContext)
+        if (!preferences.hasProfile()) {
+            startActivity(Intent(this, ProfileSetupActivity::class.java))
+            finish()
+            return
+        }
         setContentView(R.layout.activity_home)
 
         val toolbar = findViewById<MaterialToolbar>(R.id.topAppBar)
@@ -28,6 +37,7 @@ class HomeActivity : AppCompatActivity() {
         }
 
         bottomNavigationView = findViewById(R.id.bottomNavigationView)
+        applyNavigationIconColors()
         bottomNavigationView.setOnItemSelectedListener { item ->
             selectTab(item.itemId)
             true
@@ -57,6 +67,8 @@ class HomeActivity : AppCompatActivity() {
             ?.takeIf { it > 0L }
         if (savedInstanceState != null && notificationId == null) {
             selectedTabId = savedInstanceState.getInt(KEY_SELECTED_TAB, R.id.nav_vocabulary)
+        } else if (intent.getBooleanExtra(EXTRA_OPEN_VOCABULARY, false)) {
+            selectedTabId = R.id.nav_vocabulary
         } else if (notificationId != null) {
             selectedTabId = if (notificationCategory == null) R.id.nav_reports else R.id.nav_activities
         }
@@ -148,9 +160,26 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private companion object {
+    private fun applyNavigationIconColors() {
+        val colorsByItem = mapOf(
+            R.id.nav_vocabulary to R.color.nav_vocabulary,
+            R.id.nav_activities to R.color.nav_activities,
+            R.id.nav_analytics to R.color.nav_analytics,
+            R.id.nav_reports to R.color.nav_reports,
+        )
+        colorsByItem.forEach { (itemId, activeColor) ->
+            val tint = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(getColor(activeColor), getColor(R.color.nav_icon_inactive)),
+            )
+            MenuItemCompat.setIconTintList(bottomNavigationView.menu.findItem(itemId), tint)
+        }
+    }
+
+    companion object {
         const val TAG = "HomeActivity"
         const val TAG_PROFILE = "profile"
         const val KEY_SELECTED_TAB = "selected_tab"
+        const val EXTRA_OPEN_VOCABULARY = "open_vocabulary"
     }
 }

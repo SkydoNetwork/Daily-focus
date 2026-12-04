@@ -36,7 +36,10 @@ data class VocabularyWordModel(
     val audioUrl: String? = null,
     val dictionaryCacheStatus: String = "none",
     val dictionaryCachedAtEpoch: Long? = null,
-)
+) {
+    val primaryDefinition: VocabularyDefinitionModel?
+        get() = VocabularyDefinitionSelector.select(word, definitions)
+}
 
 data class VocabularyDefinitionModel(
     val partOfSpeech: String?,
@@ -67,6 +70,11 @@ data class VocabularyHistoryDayModel(
     val words: List<VocabularyWordModel>,
 )
 
+data class SavedVocabularyWordModel(
+    val word: VocabularyWordModel,
+    val savedAtEpoch: Long,
+)
+
 data class VocabularyTestResultModel(
     val id: Long,
     val testDate: LocalDate,
@@ -89,6 +97,19 @@ data class ActivityTaskModel(
     val deleted: Boolean = false,
     val deletedAtEpoch: Long? = null,
     val displayOrder: Int = 0,
+)
+
+data class ActivityPerformanceModel(
+    val completedTasks: Int,
+    val incompleteTasks: Int,
+    val eligibleTasks: Int,
+    val percentage: Int?,
+)
+
+data class VocabularyConsistencyModel(
+    val visitedDays: Int,
+    val totalDays: Int,
+    val percentage: Int,
 )
 
 enum class ActivityCategory(val databaseValue: String) {
@@ -223,6 +244,22 @@ class VocabularyRepository(
         return vocabularyDao.getByIds(savedEntryIds).map { toUiModel(it) }
     }
 
+    suspend fun getSavedWordsWithDates(): List<SavedVocabularyWordModel> {
+        val savedEntries = savedVocabularyDao.getAll()
+        if (savedEntries.isEmpty()) return emptyList()
+        val wordsById = vocabularyDao.getByIds(savedEntries.map { it.entryId })
+            .associateBy { it.id }
+        check(wordsById.size == savedEntries.size) {
+            "Saved vocabulary contains an entry that no longer exists."
+        }
+        return savedEntries.map { saved ->
+            SavedVocabularyWordModel(
+                word = toUiModel(wordsById.getValue(saved.entryId)),
+                savedAtEpoch = saved.savedAtEpoch,
+            )
+        }
+    }
+
     suspend fun isWordSaved(wordId: Long): Boolean = savedVocabularyDao.isSaved(wordId)
 
     suspend fun saveWord(entryId: Long) {
@@ -323,23 +360,61 @@ class VocabularyRepository(
             }
 
             val allEntries = vocabularyDao.getAll()
-            check(allEntries.size >= WORDS_PER_DAY) {
-                "At least $WORDS_PER_DAY vocabulary entries are required to create today's selection."
-            }
-
             val historyDao = database.vocabularyRotationHistoryDao()
             val previousHistory = historyDao.getEntryIds(RECENT_HISTORY_TYPE).toSet()
-            val unused = allEntries.filterNot { it.id in previousHistory }
-            val selected = unused.shuffled().take(WORDS_PER_DAY).toMutableList()
-            if (selected.size < WORDS_PER_DAY) {
-                val selectedIds = selected.mapTo(HashSet()) { it.id }
-                selected += allEntries.asSequence()
-                    .filterNot { it.id in selectedIds }
-                    .shuffled()
-                    .take(WORDS_PER_DAY - selected.size)
-                    .toList()
+            val curatedCandidates = database.curatedVocabularyDao().getRankedCandidates()
+            val selected: List<VocabularyEntryEntity>
+            val unusedCount: Int
+            if (curatedCandidates.size >= WORDS_PER_DAY) {
+                val entriesByWord = allEntries.associateBy { it.normalizedWord }.toMutableMap()
+                val unusedCandidates = curatedCandidates.filter { candidate ->
+                    entriesByWord[candidate.normalizedWord]?.id?.let { it !in previousHistory } ?: true
+                }
+                val selectedCandidates = unusedCandidates.take(WORDS_PER_DAY).toMutableList()
+                val selectedWords = selectedCandidates.mapTo(HashSet()) { it.normalizedWord }
+                if (selectedCandidates.size < WORDS_PER_DAY) {
+                    selectedCandidates += curatedCandidates.asSequence()
+                        .filterNot { it.normalizedWord in selectedWords }
+                        .take(WORDS_PER_DAY - selectedCandidates.size)
+                        .toList()
+                }
+                check(selectedCandidates.size == WORDS_PER_DAY) {
+                    "The curated vocabulary pool cannot provide three distinct daily words."
+                }
+                selected = selectedCandidates.map { candidate ->
+                    entriesByWord[candidate.normalizedWord] ?: run {
+                        vocabularyDao.insert(
+                            VocabularyEntryEntity(
+                                word = candidate.word,
+                                normalizedWord = candidate.normalizedWord,
+                                meaning = "",
+                                source = SOURCE_CURATED_VOCABULARY,
+                            ),
+                        )
+                        vocabularyDao.findByNormalizedWord(candidate.normalizedWord)
+                            ?.also { entriesByWord[candidate.normalizedWord] = it }
+                            ?: error("Could not create curated vocabulary entry '${candidate.word}'.")
+                    }
+                }
+                unusedCount = unusedCandidates.size
+            } else {
+                check(allEntries.size >= WORDS_PER_DAY) {
+                    "At least $WORDS_PER_DAY vocabulary entries or curated candidates are required."
+                }
+                val unused = allEntries.filterNot { it.id in previousHistory }
+                val selectedEntries = unused.shuffled().take(WORDS_PER_DAY).toMutableList()
+                if (selectedEntries.size < WORDS_PER_DAY) {
+                    val selectedIds = selectedEntries.mapTo(HashSet()) { it.id }
+                    selectedEntries += allEntries.asSequence()
+                        .filterNot { it.id in selectedIds }
+                        .shuffled()
+                        .take(WORDS_PER_DAY - selectedEntries.size)
+                        .toList()
+                }
+                selected = selectedEntries
+                unusedCount = unused.size
             }
-            check(selected.size == WORDS_PER_DAY) {
+            check(selected.size == WORDS_PER_DAY && selected.map { it.id }.distinct().size == WORDS_PER_DAY) {
                 "Could not create three distinct vocabulary words for $date."
             }
 
@@ -362,7 +437,7 @@ class VocabularyRepository(
                 },
             )
 
-            val nextHistory = if (unused.size >= WORDS_PER_DAY) {
+            val nextHistory = if (unusedCount >= WORDS_PER_DAY) {
                 previousHistory + selected.map { it.id }
             } else {
                 selected.mapTo(HashSet()) { it.id }
@@ -494,6 +569,7 @@ class VocabularyRepository(
 
     private companion object {
         const val WORDS_PER_DAY = 3
+        const val SOURCE_CURATED_VOCABULARY = "curated_vocabulary"
         const val GENERAL_HISTORY_TYPE = "general"
         const val RECENT_HISTORY_TYPE = "recent"
         val ROTATION_HISTORY_TYPES = setOf(GENERAL_HISTORY_TYPE, RECENT_HISTORY_TYPE)
@@ -628,6 +704,47 @@ class AnalyticsRepository(
 ) {
     private val testDao = database.vocabularyTestResultDao()
     private val taskDao = database.activityTaskDao()
+    private val visitDao = database.vocabularyVisitDao()
+
+    suspend fun recordVocabularyVisit(date: LocalDate) {
+        visitDao.insertIfAbsent(
+            com.personal.dailyfocus.data.VocabularyVisitDayEntity(
+                visitDate = date.toString(),
+                visitedAtEpoch = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun getVocabularyConsistency(start: LocalDate, end: LocalDate): VocabularyConsistencyModel {
+        val visited = visitDao.getVisitDates(start.toString(), end.toString()).distinct().size
+        val totalDays = java.time.temporal.ChronoUnit.DAYS.between(start, end).toInt() + 1
+        return VocabularyConsistencyModel(
+            visitedDays = visited,
+            totalDays = totalDays,
+            percentage = if (totalDays <= 0) 0 else ((visited * 100) / totalDays),
+        )
+    }
+
+    suspend fun getActivityPerformance(start: LocalDate, end: LocalDate): ActivityPerformanceModel {
+        val today = LocalDate.now()
+        val effectiveEnd = if (end.isAfter(today)) today else end
+        val zone = ZoneId.systemDefault()
+        val periodEndEpoch = effectiveEnd.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val eligible = taskDao.getAllTasks().filter { task ->
+            !task.deleted &&
+                task.dueDate != null &&
+                !task.dueDate.isBefore(start) &&
+                !task.dueDate.isAfter(effectiveEnd)
+        }
+        val completed = eligible.count { task ->
+            task.completed &&
+                task.completedAtEpoch != null &&
+                task.completedAtEpoch < periodEndEpoch
+        }
+        val incomplete = eligible.size - completed
+        val percentage = if (eligible.isEmpty()) null else ((completed * 100) / eligible.size)
+        return ActivityPerformanceModel(completed, incomplete, eligible.size, percentage)
+    }
 
     suspend fun recordVocabularyTest(
         testDate: LocalDate,
@@ -854,6 +971,10 @@ class ReportsRepository(
     }
 
     suspend fun getAll(): List<ReportRecordEntity> = dao.getAll()
+
+    suspend fun clearHistory(currentDate: LocalDate = LocalDate.now()) {
+        dao.clearHistoryExceptCurrent(DAILY_TASK_REPORT_TYPE, currentDate.toString())
+    }
 
     suspend fun generateDailyTaskReport(date: LocalDate): ReportRecordEntity =
         database.withTransaction {

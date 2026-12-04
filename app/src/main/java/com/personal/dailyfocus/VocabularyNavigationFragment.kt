@@ -1,5 +1,6 @@
 package com.personal.dailyfocus
 
+import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -19,11 +20,14 @@ import com.personal.dailyfocus.repository.DictionaryDataState
 import com.personal.dailyfocus.repository.DictionaryRepository
 import com.personal.dailyfocus.repository.VocabularyHistoryDayModel
 import com.personal.dailyfocus.repository.VocabularyRepository
+import com.personal.dailyfocus.repository.SavedVocabularyWordModel
 import com.personal.dailyfocus.repository.VocabularyTestResultModel
 import com.personal.dailyfocus.repository.VocabularyWordModel
 import com.personal.dailyfocus.vocabulary.VocabularyQuizBuilder
 import com.personal.dailyfocus.vocabulary.VocabularyQuizQuestion
 import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -37,17 +41,37 @@ class VocabularyNavigationFragment : Fragment(R.layout.fragment_vocabulary) {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         val tabs = view.findViewById<TabLayout>(R.id.vocabularyTabLayout)
-        listOf(
-            R.string.vocabulary_tab_today,
-            R.string.vocabulary_tab_saved,
-            R.string.vocabulary_tab_history,
-            R.string.vocabulary_tab_test,
-        ).forEach { title -> tabs.addTab(tabs.newTab().setText(title), false) }
+        val tabItems = listOf(
+            Pair(R.drawable.ic_calendar, R.string.vocabulary_tab_today),
+            Pair(R.drawable.ic_bookmark, R.string.vocabulary_tab_saved),
+            Pair(R.drawable.ic_event, R.string.vocabulary_tab_history),
+            Pair(R.drawable.ic_check_circle, R.string.vocabulary_tab_test),
+        )
+        val tabColors = listOf(
+            R.color.nav_vocabulary_today,
+            R.color.nav_vocabulary_saved,
+            R.color.nav_vocabulary_history,
+            R.color.nav_vocabulary_test,
+        )
+        tabItems.forEach { (icon, contentDescription) ->
+            tabs.addTab(
+                tabs.newTab()
+                    .setIcon(icon)
+                    .setContentDescription(getString(contentDescription)),
+                false,
+            )
+        }
+        tintNavigationTabIcons(requireContext(), tabs, tabColors, 0)
+        lifecycleScope.launch {
+            val database = (requireContext().applicationContext as DailyFocusApplication).awaitRoomDatabase()
+            AnalyticsRepository(database).recordVocabularyVisit(LocalDate.now())
+        }
 
         selectedTab = 0
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 selectedTab = tab.position
+                tintNavigationTabIcons(requireContext(), tabs, tabColors, tab.position)
                 showSection(tab.position)
             }
 
@@ -115,8 +139,13 @@ class VocabularyTodayFragment : VocabularyContentFragment() {
                     addMessage(R.string.vocabulary_load_failed)
                     return@launch
                 }
-                dictionaryRepository = app.awaitDictionaryRepository()
-                words.forEach { requestDictionaryLookup(it.word, forceRefresh = false) }
+                val dictionaryApiRepository = app.awaitDictionaryRepository()
+                dictionaryRepository = dictionaryApiRepository
+                app.withDictionaryRefreshBatch {
+                    words.forEach {
+                        collectDictionaryLookup(it.word, forceRefresh = false, dictionaryApiRepository)
+                    }
+                }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -128,31 +157,11 @@ class VocabularyTodayFragment : VocabularyContentFragment() {
     private fun requestDictionaryLookup(word: String, forceRefresh: Boolean) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val repository = dictionaryRepository
-                    ?: (requireContext().applicationContext as DailyFocusApplication)
-                        .awaitDictionaryRepository()
+                val app = requireContext().applicationContext as DailyFocusApplication
+                val repository = dictionaryRepository ?: app.awaitDictionaryRepository()
                 dictionaryRepository = repository
-                repository.getDictionaryData(word, forceRefresh).collect { state ->
-                    val card = cards.values.firstOrNull { it.wordName == word } ?: return@collect
-                    when (state) {
-                        DictionaryDataState.Loading ->
-                            card.setDictionaryStatus(getString(R.string.vocabulary_dictionary_loading))
-                        is DictionaryDataState.Fetching -> {
-                            state.cached?.let(card::bind)
-                            card.setDictionaryStatus(getString(R.string.vocabulary_dictionary_loading))
-                        }
-                        is DictionaryDataState.Available -> {
-                            card.bind(state.word)
-                            card.setDictionaryStatus(null)
-                        }
-                        is DictionaryDataState.Unavailable -> {
-                            state.cached?.let(card::bind)
-                            card.setDictionaryStatus(
-                                dictionaryFailureMessage(state.reason),
-                                retryable = state.retryable,
-                            )
-                        }
-                    }
+                app.withDictionaryRefreshBatch {
+                    collectDictionaryLookup(word, forceRefresh, repository)
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -162,6 +171,44 @@ class VocabularyTodayFragment : VocabularyContentFragment() {
                     retryable = true,
                 )
             }
+        }
+    }
+
+    private suspend fun collectDictionaryLookup(
+        word: String,
+        forceRefresh: Boolean,
+        repository: DictionaryRepository,
+    ) {
+        try {
+            repository.getDictionaryData(word, forceRefresh).collect { state ->
+                val card = cards.values.firstOrNull { it.wordName == word } ?: return@collect
+                when (state) {
+                    DictionaryDataState.Loading ->
+                        card.setDictionaryStatus(getString(R.string.vocabulary_dictionary_loading))
+                    is DictionaryDataState.Fetching -> {
+                        state.cached?.let(card::bind)
+                        card.setDictionaryStatus(getString(R.string.vocabulary_dictionary_loading))
+                    }
+                    is DictionaryDataState.Available -> {
+                        card.bind(state.word)
+                        card.setDictionaryStatus(null)
+                    }
+                    is DictionaryDataState.Unavailable -> {
+                        state.cached?.let(card::bind)
+                        card.setDictionaryStatus(
+                            dictionaryFailureMessage(state.reason),
+                            retryable = state.retryable,
+                        )
+                    }
+                }
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            cards.values.firstOrNull { it.wordName == word }?.setDictionaryStatus(
+                getString(R.string.vocabulary_dictionary_error),
+                retryable = true,
+            )
         }
     }
 
@@ -193,6 +240,8 @@ class VocabularyTodayFragment : VocabularyContentFragment() {
 
 class VocabularySavedFragment : VocabularyContentFragment() {
     private var repository: VocabularyRepository? = null
+    private var savedWords: List<SavedVocabularyWordModel> = emptyList()
+    private var selectedFilter = DateFilter.THIS_YEAR
 
     override fun refreshVocabularyContent() = loadSavedWords()
 
@@ -204,21 +253,8 @@ class VocabularySavedFragment : VocabularyContentFragment() {
                 val database = (requireContext().applicationContext as DailyFocusApplication).awaitRoomDatabase()
                 val vocabularyRepository = VocabularyRepository(database)
                 repository = vocabularyRepository
-                val words = vocabularyRepository.getSavedWords()
-                content.removeAllViews()
-                if (words.isEmpty()) {
-                    addMessage(R.string.vocabulary_empty_saved)
-                    return@launch
-                }
-                words.forEach { word ->
-                    val card = createWordCard(
-                        word = word,
-                        saved = true,
-                        onSaveClick = { removeSavedWord(it) },
-                        onRetry = {},
-                    )
-                    content.addView(card.view, cardParams(card.view.context))
-                }
+                savedWords = vocabularyRepository.getSavedWordsWithDates()
+                renderSavedWords()
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -226,6 +262,46 @@ class VocabularySavedFragment : VocabularyContentFragment() {
             }
         }
     }
+
+    private fun renderSavedWords() {
+        content.removeAllViews()
+        content.addView(dateFilterSpinner(requireContext(), selectedFilter) { filter ->
+            if (filter != selectedFilter) {
+                selectedFilter = filter
+                renderSavedWords()
+            }
+        }, cardParams(requireContext()))
+        if (savedWords.isEmpty()) {
+            addMessage(R.string.vocabulary_empty_saved)
+            return
+        }
+        val filtered = savedWords.filter { entry ->
+            selectedFilter.includes(
+                Instant.ofEpochMilli(entry.savedAtEpoch).atZone(ZoneId.systemDefault()).toLocalDate(),
+            )
+        }
+        if (filtered.isEmpty()) {
+            addMessage(R.string.vocabulary_no_saved_words_period)
+            return
+        }
+        filtered.groupBy {
+            Instant.ofEpochMilli(it.savedAtEpoch).atZone(ZoneId.systemDefault()).toLocalDate()
+        }.forEach { (date, entries) ->
+            content.addView(sectionTitle(formatSavedDate(date)))
+            entries.forEach { entry ->
+                val card = createWordCard(
+                    word = entry.word,
+                    saved = true,
+                    onSaveClick = { removeSavedWord(it) },
+                    onRetry = {},
+                )
+                content.addView(card.view, cardParams(card.view.context))
+            }
+        }
+    }
+
+    private fun formatSavedDate(date: LocalDate): String =
+        date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.getDefault()))
 
     private fun removeSavedWord(wordId: Long) {
         viewLifecycleOwner.lifecycleScope.launch {
@@ -243,6 +319,9 @@ class VocabularySavedFragment : VocabularyContentFragment() {
 
 class VocabularyHistoryFragment : VocabularyContentFragment() {
     private var repository: VocabularyRepository? = null
+    private var history: List<VocabularyHistoryDayModel> = emptyList()
+    private var savedIds: Set<Long> = emptySet()
+    private var selectedFilter = DateFilter.THIS_YEAR
 
     override fun refreshVocabularyContent() = loadHistory()
 
@@ -254,25 +333,9 @@ class VocabularyHistoryFragment : VocabularyContentFragment() {
                 val database = (requireContext().applicationContext as DailyFocusApplication).awaitRoomDatabase()
                 val vocabularyRepository = VocabularyRepository(database)
                 repository = vocabularyRepository
-                val history = vocabularyRepository.getVocabularyHistory()
-                val savedIds = vocabularyRepository.getSavedWords().mapTo(HashSet()) { it.id }
-                content.removeAllViews()
-                if (history.isEmpty()) {
-                    addMessage(R.string.vocabulary_empty_history)
-                    return@launch
-                }
-                history.forEach { day ->
-                    content.addView(sectionTitle(formatHistoryDate(day)))
-                    day.words.forEach { word ->
-                        val card = createWordCard(
-                            word = word,
-                            saved = word.id in savedIds,
-                            onSaveClick = ::toggleSaved,
-                            onRetry = {},
-                        )
-                        content.addView(card.view, cardParams(card.view.context))
-                    }
-                }
+                history = vocabularyRepository.getVocabularyHistory()
+                savedIds = vocabularyRepository.getSavedWords().mapTo(HashSet()) { it.id }
+                renderHistory()
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -281,8 +344,39 @@ class VocabularyHistoryFragment : VocabularyContentFragment() {
         }
     }
 
-    private fun formatHistoryDate(day: VocabularyHistoryDayModel): String =
-        day.date.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()))
+    private fun renderHistory() {
+        content.removeAllViews()
+        content.addView(dateFilterSpinner(requireContext(), selectedFilter) { filter ->
+            if (filter != selectedFilter) {
+                selectedFilter = filter
+                renderHistory()
+            }
+        }, cardParams(requireContext()))
+        if (history.isEmpty()) {
+            addMessage(R.string.vocabulary_empty_history)
+            return
+        }
+        val filteredHistory = history.filter { selectedFilter.includes(it.date) }
+        if (filteredHistory.isEmpty()) {
+            addMessage(R.string.vocabulary_no_history_period)
+            return
+        }
+        filteredHistory.forEach { day ->
+            content.addView(sectionTitle(formatHistoryDate(day.date)))
+            day.words.forEach { word ->
+                val card = createWordCard(
+                    word = word,
+                    saved = word.id in savedIds,
+                    onSaveClick = ::toggleSaved,
+                    onRetry = {},
+                )
+                content.addView(card.view, cardParams(card.view.context))
+            }
+        }
+    }
+
+    private fun formatHistoryDate(date: LocalDate): String =
+        date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.getDefault()))
 
     private fun toggleSaved(wordId: Long) {
         viewLifecycleOwner.lifecycleScope.launch {
@@ -578,7 +672,15 @@ abstract class VocabularyContentFragment : Fragment(R.layout.fragment_vocabulary
         saved = saved,
         onSaveClick = onSaveClick,
         onRetryClick = onRetry,
-        onPlayAudio = { audioPlayer?.play(it) },
+        onLearnMoreClick = { selectedWord ->
+            startActivity(
+                Intent(requireContext(), WordDetailsActivity::class.java)
+                    .putExtra(WordDetailsActivity.EXTRA_WORD, selectedWord),
+            )
+        },
+        onPlayAudio = { url, onPlaybackStateChanged ->
+            audioPlayer?.play(url, onPlaybackStateChanged)
+        },
     )
 
     protected fun addMessage(textId: Int) {

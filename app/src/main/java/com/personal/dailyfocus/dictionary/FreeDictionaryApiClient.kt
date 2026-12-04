@@ -123,9 +123,6 @@ internal object DictionaryApiResponseParser {
         val audioUrl = phonetics.firstNotNullOfOrNull { it.second }
         val distinctMeanings = meanings.map { meaning ->
             meaning.copy(
-                definitions = meaning.definitions.distinctBy {
-                    listOf(it.definition, it.example.orEmpty())
-                },
                 synonyms = meaning.synonyms.distinct(),
                 antonyms = meaning.antonyms.distinct(),
             )

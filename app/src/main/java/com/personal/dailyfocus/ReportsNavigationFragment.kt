@@ -10,9 +10,11 @@ import android.provider.Settings
 import android.text.format.DateFormat
 import android.view.View
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
@@ -23,6 +25,10 @@ import com.personal.dailyfocus.repository.ActivityCategory
 import com.personal.dailyfocus.repository.NotificationsRepository
 import com.personal.dailyfocus.repository.ReportsRepository
 import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -31,11 +37,14 @@ import org.json.JSONObject
 class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
     private lateinit var permissionButton: Button
     private lateinit var status: TextView
-    private lateinit var dailyContainer: LinearLayout
+    private lateinit var periodFilterContainer: LinearLayout
     private lateinit var historyContainer: LinearLayout
-    private lateinit var notificationsContainer: LinearLayout
-    private lateinit var emptyNotifications: TextView
     private lateinit var retryButton: Button
+    private lateinit var clearHistoryButton: ImageButton
+    private lateinit var notificationsButton: ImageButton
+    private var notificationRecords: List<NotificationRecordEntity> = emptyList()
+    private var reportRecords: List<ReportRecordEntity> = emptyList()
+    private var selectedFilter = DateFilter.THIS_YEAR
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { updatePermissionButton() }
@@ -44,11 +53,13 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
         super.onViewCreated(view, savedInstanceState)
         permissionButton = view.findViewById(R.id.reportsPermissionButton)
         status = view.findViewById(R.id.reportsStatus)
-        dailyContainer = view.findViewById(R.id.reportsDailyContainer)
+        periodFilterContainer = view.findViewById(R.id.reportsPeriodFilterContainer)
         historyContainer = view.findViewById(R.id.reportsHistoryContainer)
-        notificationsContainer = view.findViewById(R.id.reportsNotificationsContainer)
-        emptyNotifications = view.findViewById(R.id.reportsNotificationsEmpty)
         retryButton = view.findViewById(R.id.reportsRetryButton)
+        clearHistoryButton = view.findViewById(R.id.reportsClearHistory)
+        notificationsButton = view.findViewById(R.id.reportsNotificationsButton)
+        clearHistoryButton.setOnClickListener { confirmClearHistory() }
+        notificationsButton.setOnClickListener { showNotifications() }
         permissionButton.setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val permissionMissing = ContextCompat.checkSelfPermission(
@@ -66,6 +77,29 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
         }
         retryButton.setOnClickListener { loadReports() }
         updatePermissionButton()
+    }
+
+    private fun confirmClearHistory() {
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.reports_clear_history_title)
+            .setMessage(R.string.reports_clear_history_message)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.reports_clear_history) { _, _ -> clearHistory() }
+            .show()
+    }
+
+    private fun clearHistory() {
+        lifecycleScope.launch {
+            try {
+                val database = (requireContext().applicationContext as DailyFocusApplication).awaitRoomDatabase()
+                ReportsRepository(database).clearHistory(LocalDate.now())
+                loadReports()
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Toast.makeText(requireContext(), R.string.reports_clear_history_failed, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onResume() {
@@ -94,6 +128,50 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
         }
     }
 
+    private fun showNotifications() {
+        val records = notificationRecords
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.reports_notifications_title)
+        if (records.isEmpty()) {
+            dialog.setMessage(R.string.reports_notifications_empty)
+                .setPositiveButton(android.R.string.ok, null)
+        } else {
+            dialog.setItems(
+                records.map(::notificationSummary).toTypedArray(),
+            ) { _, position ->
+                records.getOrNull(position)?.let(::openNotification)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun notificationSummary(notification: NotificationRecordEntity): String {
+        val heading = getString(
+            R.string.reports_notification_heading,
+            getString(notificationTypeLabel(notification.type)),
+            if (notification.isRead) "" else getString(R.string.reports_unread),
+        )
+        val category = notification.category?.let { value ->
+            ActivityCategory.entries.firstOrNull { it.databaseValue == value }
+                ?.let { getString(it.titleResource()) }
+        }
+        return listOfNotNull(
+            heading,
+            notification.message,
+            formatEpoch(notification.createdAtEpoch),
+            category,
+        ).joinToString("\n")
+    }
+
+    private fun notificationTypeLabel(type: String): Int = when (type) {
+        "daily_task_reminder" -> R.string.reports_type_daily_reminder
+        "upcoming_task" -> R.string.reports_type_upcoming
+        "unfinished_task" -> R.string.reports_type_unfinished
+        "missed_task" -> R.string.reports_type_missed
+        "productivity_update" -> R.string.reports_type_progress
+        else -> R.string.reports_type_general
+    }
+
     private fun loadReports() {
         if (!::status.isInitialized) return
         status.setText(R.string.reports_loading)
@@ -102,10 +180,10 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
             try {
                 val database = (requireContext().applicationContext as DailyFocusApplication).awaitRoomDatabase()
                 val reportRepository = ReportsRepository(database)
-                val today = reportRepository.generateDailyTaskReport(LocalDate.now())
+                reportRepository.generateDailyTaskReport(LocalDate.now())
                 val reports = reportRepository.getAll()
                 val notifications = NotificationsRepository(database).getAll()
-                renderReports(today, reports, notifications)
+                renderReports(reports, notifications)
                 status.text = ""
             } catch (exception: CancellationException) {
                 throw exception
@@ -118,16 +196,31 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
     }
 
     private fun renderReports(
-        dailyReport: ReportRecordEntity,
         reports: List<ReportRecordEntity>,
         notifications: List<NotificationRecordEntity>,
     ) {
-        dailyContainer.removeAllViews()
-        dailyContainer.addView(textView(getString(R.string.reports_generated_at, formatEpoch(dailyReport.generatedAtEpoch))))
-        addReportContent(dailyContainer, dailyReport)
+        reportRecords = reports.filter { it.reportType == DAILY_TASK_REPORT_TYPE }
+        notificationRecords = notifications
+        renderReportHistory()
+    }
 
+    private fun renderReportHistory() {
+        periodFilterContainer.removeAllViews()
+        periodFilterContainer.addView(
+            dateFilterSpinner(requireContext(), selectedFilter) { filter ->
+                if (filter != selectedFilter) {
+                    selectedFilter = filter
+                    renderReportHistory()
+                }
+            },
+        )
         historyContainer.removeAllViews()
-        val history = reports.filter { it.id != dailyReport.id && it.reportType == DAILY_TASK_REPORT_TYPE }
+        val history = reportRecords
+            .filter { report -> selectedFilter.includes(reportDate(report)) }
+            .sortedWith(
+                compareByDescending<ReportRecordEntity> { reportDate(it) }
+                    .thenByDescending { it.generatedAtEpoch },
+            )
         if (history.isEmpty()) {
             historyContainer.addView(textView(getString(R.string.reports_history_empty)))
         } else {
@@ -137,18 +230,27 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
                     setBackgroundResource(R.drawable.rounded_card)
                     setPadding(dp(16), dp(12), dp(16), dp(12))
                 }
-                card.addView(textView(getString(R.string.reports_history_item, report.rangeStart.orEmpty())))
+                card.addView(
+                    textView(
+                        getString(
+                            R.string.reports_history_item,
+                            reportDate(report).format(
+                                DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.getDefault()),
+                            ),
+                        ),
+                    ),
+                )
                 addReportContent(card, report)
                 historyContainer.addView(card, verticalParams(top = 8))
             }
         }
-
-        notificationsContainer.removeAllViews()
-        emptyNotifications.visibility = if (notifications.isEmpty()) View.VISIBLE else View.GONE
-        notifications.forEach { notification ->
-            notificationsContainer.addView(createNotificationCard(notification), verticalParams(top = 8))
-        }
     }
+
+    private fun reportDate(report: ReportRecordEntity): LocalDate =
+        report.rangeStart?.let { LocalDate.parse(it) }
+            ?: Instant.ofEpochMilli(report.generatedAtEpoch)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
 
     private fun addReportContent(container: LinearLayout, report: ReportRecordEntity) {
         val categories = JSONObject(report.payloadJson).optJSONArray("categories")
@@ -187,34 +289,6 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
         }
     }
 
-    private fun createNotificationCard(notification: NotificationRecordEntity): View =
-        LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.rounded_card)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            isClickable = true
-            isFocusable = true
-            addView(
-                textView(
-                    getString(
-                        R.string.reports_notification_heading,
-                        getString(notificationTypeLabel(notification.type)),
-                        if (notification.isRead) "" else getString(R.string.reports_unread),
-                    ),
-                    bold = !notification.isRead,
-                ),
-            )
-            addView(textView(notification.message, top = 4))
-            addView(textView(formatEpoch(notification.createdAtEpoch), top = 4))
-            notification.category?.let { categoryValue ->
-                val category = ActivityCategory.entries.firstOrNull { it.databaseValue == categoryValue }
-                if (category != null) {
-                    addView(textView(getString(category.titleResource()), top = 4))
-                }
-            }
-            setOnClickListener { openNotification(notification) }
-        }
-
     private fun openNotification(notification: NotificationRecordEntity) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
@@ -231,15 +305,6 @@ class ReportsNavigationFragment : Fragment(R.layout.fragment_reports) {
                 android.util.Log.e(TAG, "Could not open notification ${notification.id}.", exception)
             }
         }
-    }
-
-    private fun notificationTypeLabel(type: String): Int = when (type) {
-        "daily_task_reminder" -> R.string.reports_type_daily_reminder
-        "upcoming_task" -> R.string.reports_type_upcoming
-        "unfinished_task" -> R.string.reports_type_unfinished
-        "missed_task" -> R.string.reports_type_missed
-        "productivity_update" -> R.string.reports_type_progress
-        else -> R.string.reports_type_general
     }
 
     private fun formatEpoch(epoch: Long): String {

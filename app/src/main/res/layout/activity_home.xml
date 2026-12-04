@@ -3,13 +3,14 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background"
+    android:background="@drawable/bg_app_identity"
+    android:fitsSystemWindows="true"
     android:orientation="vertical">
 
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/background">
+        android:background="@color/header_background">
 
         <com.google.android.material.appbar.MaterialToolbar
             android:id="@+id/topAppBar"
@@ -17,9 +18,9 @@
             android:layout_height="wrap_content"
             android:elevation="0dp"
             android:paddingStart="12dp"
-            android:paddingEnd="64dp"
+            android:paddingEnd="12dp"
             app:title="@string/daily_focus"
-            app:titleCentered="false"
+            app:titleCentered="true"
             app:titleTextColor="@color/text_primary" />
 
         <ImageButton
@@ -47,7 +48,6 @@
         android:layout_height="wrap_content"
         android:background="@color/panel"
         android:elevation="8dp"
-        app:itemIconTint="@color/accent"
         app:itemTextColor="@color/text_primary"
         app:labelVisibilityMode="labeled"
         app:menu="@menu/bottom_nav_menu" />

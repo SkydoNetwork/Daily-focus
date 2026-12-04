@@ -25,8 +25,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VocabularyRotationHistoryEntity::class,
         CuratedVocabularyCandidateEntity::class,
         VocabularyDefinitionEntity::class,
+        VocabularyVisitDayEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -41,6 +42,7 @@ abstract class DailyFocusDatabase : RoomDatabase() {
     abstract fun migrationStateDao(): MigrationStateDao
     abstract fun vocabularyRotationHistoryDao(): VocabularyRotationHistoryDao
     abstract fun curatedVocabularyDao(): CuratedVocabularyDao
+    abstract fun vocabularyVisitDao(): VocabularyVisitDao
 
     companion object {
         @Volatile
@@ -57,6 +59,7 @@ abstract class DailyFocusDatabase : RoomDatabase() {
                     .addMigrations(MIGRATION_2_3)
                     .addMigrations(MIGRATION_3_4)
                     .addMigrations(MIGRATION_4_5)
+                    .addMigrations(MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -166,6 +169,27 @@ abstract class DailyFocusDatabase : RoomDatabase() {
                     CREATE UNIQUE INDEX IF NOT EXISTS
                     index_notification_records_dedupeKey
                     ON notification_records(dedupeKey)
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS vocabulary_visit_days (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        visitDate TEXT NOT NULL,
+                        visitedAtEpoch INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS
+                    index_vocabulary_visit_days_visitDate
+                    ON vocabulary_visit_days(visitDate)
                     """.trimIndent(),
                 )
             }

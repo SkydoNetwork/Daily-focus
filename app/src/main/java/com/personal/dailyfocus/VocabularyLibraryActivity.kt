@@ -5,15 +5,27 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.personal.dailyfocus.repository.DictionaryDataState
+import com.personal.dailyfocus.repository.DictionaryRepository
+import com.personal.dailyfocus.repository.VocabularyRepository
+import com.personal.dailyfocus.vocabulary.VocabularyQuizBuilder
+import com.personal.dailyfocus.vocabulary.VocabularyQuizQuestion
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 class VocabularyLibraryActivity : AppCompatActivity() {
     private lateinit var repository: FocusRepository
     private lateinit var content: LinearLayout
+    private var reviewQuestions: List<VocabularyQuizQuestion> = emptyList()
+    private var reviewQuestionIndex = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,24 +95,55 @@ class VocabularyLibraryActivity : AppCompatActivity() {
                     textSize = 16f
                     setTypeface(typeface, Typeface.BOLD)
                 })
-                addView(TextView(this@VocabularyLibraryActivity).apply {
-                    text = word.meaning
-                    setTextColor(getColor(R.color.text_secondary))
-                    textSize = 14f
-                    setPadding(0, 3, 0, 0)
-                })
             }
             content.addView(row, cardLayoutParams())
         }
     }
 
     private fun renderReview() {
-        val words = repository.getReviewWords()
-        if (words.isEmpty()) {
-            content.addView(bodyText(R.string.no_review_words))
+        content.addView(bodyText(R.string.vocabulary_loading))
+        lifecycleScope.launch {
+            try {
+                val app = application as DailyFocusApplication
+                val vocabularyRepository = VocabularyRepository(app.awaitRoomDatabase())
+                val dictionaryRepository = app.awaitDictionaryRepository()
+                val words = app.withDictionaryRefreshBatch {
+                    vocabularyRepository.getSavedWords().map { word ->
+                        var latest = word
+                        dictionaryRepository.getDictionaryData(word.word).collect { state ->
+                            when (state) {
+                                is DictionaryDataState.Available -> latest = state.word
+                                is DictionaryDataState.Fetching -> state.cached
+                                    ?.takeIf { it.dictionaryCacheStatus == DictionaryRepository.CACHE_SUCCESS }
+                                    ?.let { latest = it }
+                                is DictionaryDataState.Unavailable -> state.cached
+                                    ?.takeIf { it.dictionaryCacheStatus == DictionaryRepository.CACHE_SUCCESS }
+                                    ?.let { latest = it }
+                                DictionaryDataState.Loading -> Unit
+                            }
+                        }
+                        latest
+                    }
+                }
+                reviewQuestions = VocabularyQuizBuilder.buildQuestions(words, maximumQuestions = 20)
+                reviewQuestionIndex = 0
+                renderReviewQuestion()
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                content.removeAllViews()
+                content.addView(bodyText(R.string.vocabulary_load_failed))
+            }
+        }
+    }
+
+    private fun renderReviewQuestion() {
+        content.removeAllViews()
+        val question = reviewQuestions.getOrNull(reviewQuestionIndex)
+        if (question == null) {
+            content.addView(bodyText(R.string.vocabulary_test_no_questions))
             return
         }
-        val question = createQuestion(words)
         content.addView(sectionTitle(question.prompt))
         val choices = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
@@ -115,112 +158,52 @@ class VocabularyLibraryActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.text_primary))
             })
         }
-        content.addView(choices)
+        val typedAnswer = if (question.options.isEmpty()) {
+            EditText(this).apply {
+                hint = getString(R.string.vocabulary_test_enter_word)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            }.also(content::addView)
+        } else {
+            content.addView(choices)
+            null
+        }
 
         val feedback = bodyText("")
         content.addView(feedback)
-        val checkButton = Button(this).apply { setText(R.string.check_answer) }
+        val checkButton = Button(this).apply { setText(R.string.vocabulary_test_check_answer) }
         content.addView(checkButton, cardLayoutParams())
         val nextButton = Button(this).apply {
-            setText(R.string.next_review_question)
+            setText(R.string.vocabulary_test_next_question)
             visibility = View.GONE
         }
         content.addView(nextButton, cardLayoutParams())
         checkButton.setOnClickListener {
-            val selectedIndex = choices.checkedRadioButtonId
-                .takeIf { it != -1 }
-                ?.let { choices.findViewById<RadioButton>(it).tag as? Int }
-            if (selectedIndex == null) {
-                feedback.setText(R.string.choose_review_answer)
+            val selectedAnswer = if (typedAnswer != null) {
+                typedAnswer.text.toString().trim().takeIf(String::isNotEmpty)
             } else {
-                val correct = selectedIndex == question.answerIndex
+                choices.checkedRadioButtonId
+                    .takeIf { it != -1 }
+                    ?.let { choices.findViewById<RadioButton>(it).text.toString() }
+            }
+            if (selectedAnswer == null) {
+                feedback.setText(R.string.vocabulary_test_choose_answer)
+            } else {
+                val correct = selectedAnswer.equals(question.answer, ignoreCase = true)
                 feedback.setText(
                     if (correct) R.string.review_correct else R.string.review_try_again,
                 )
                 if (!correct) {
-                    feedback.append(" ${question.options[question.answerIndex]}")
+                    feedback.append(" ${question.answer}")
                 }
                 checkButton.visibility = View.GONE
                 nextButton.visibility = View.VISIBLE
             }
         }
-        nextButton.setOnClickListener { render() }
-    }
-
-    private fun createQuestion(words: List<VocabularyWord>): ReviewQuestion {
-        val profiles = words.associateWith(VocabularyLearningContent::forWord)
-        val type = (0..4).random()
-        return when (type) {
-            0 -> {
-                val answer = words.random()
-                val options = (words.filterNot { it == answer }.shuffled().take(3) + answer).shuffled()
-                val meanings = options.map { it.meaning }
-                ReviewQuestion(
-                    getString(R.string.review_meaning_prompt, answer.word),
-                    meanings,
-                    meanings.indexOf(answer.meaning),
-                )
-            }
-            1 -> {
-                val answer = words.first { profiles.getValue(it).forms.isNotEmpty() }
-                val form = profiles.getValue(answer).forms.first()
-                val candidates = listOf("noun", "verb", "adjective", "adverb")
-                    .filterNot { it == form.partOfSpeech }
-                    .shuffled().take(3) + form.partOfSpeech
-                val options = candidates.shuffled()
-                ReviewQuestion(
-                    getString(R.string.review_form_prompt, form.word, answer.word),
-                    options,
-                    options.indexOf(form.partOfSpeech),
-                )
-            }
-            2 -> relatedWordQuestion(words, profiles, synonym = true)
-            3 -> relatedWordQuestion(words, profiles, synonym = false)
-            else -> {
-                val answer = words.first { profiles.getValue(it).forms.isNotEmpty() }
-                val form = profiles.getValue(answer).forms.first()
-                val options = (words.flatMap { profiles.getValue(it).forms }
-                    .map { it.word }.filterNot { it == form.word }.distinct().shuffled().take(3) +
-                    form.word).shuffled()
-                ReviewQuestion(
-                    getString(
-                        R.string.review_sentence_prompt,
-                        form.example.replace(form.word, "_____", ignoreCase = true),
-                    ),
-                    options,
-                    options.indexOf(form.word),
-                )
-            }
+        nextButton.setOnClickListener {
+            reviewQuestionIndex = (reviewQuestionIndex + 1) % reviewQuestions.size
+            renderReviewQuestion()
         }
-    }
-
-    private fun relatedWordQuestion(
-        words: List<VocabularyWord>,
-        profiles: Map<VocabularyWord, VocabularyProfile>,
-        synonym: Boolean,
-    ): ReviewQuestion {
-        val answer = words.first {
-            if (synonym) profiles.getValue(it).synonyms.isNotEmpty()
-            else profiles.getValue(it).antonyms.isNotEmpty()
-        }
-        val correctWord = if (synonym) {
-            profiles.getValue(answer).synonyms.first().word
-        } else {
-            profiles.getValue(answer).antonyms.first().word
-        }
-        val alternatives = words.flatMap { word ->
-            val profile = profiles.getValue(word)
-            (if (synonym) profile.synonyms else profile.antonyms).map { it.word }
-        }.filterNot { it == correctWord }.distinct().shuffled().take(3)
-        val options = (alternatives + correctWord).shuffled()
-        return ReviewQuestion(
-            getString(
-                if (synonym) R.string.review_synonym_prompt else R.string.review_antonym_prompt,
-                answer.word,
-            ),
-            options,
-            options.indexOf(correctWord),
-        )
     }
 
     private fun openWord(word: VocabularyWord) {
@@ -254,12 +237,6 @@ class VocabularyLibraryActivity : AppCompatActivity() {
         ).apply {
             bottomMargin = 8
         }
-
-    private data class ReviewQuestion(
-        val prompt: String,
-        val options: List<String>,
-        val answerIndex: Int,
-    )
 
     companion object {
         const val EXTRA_MODE = "com.personal.dailyfocus.extra.VOCABULARY_MODE"

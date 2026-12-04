@@ -3,6 +3,7 @@ package com.personal.dailyfocus
 import android.content.Context
 import androidx.room.Room
 import com.personal.dailyfocus.data.DailyFocusDatabase
+import com.personal.dailyfocus.data.SavedVocabularyEntity
 import com.personal.dailyfocus.dictionary.DictionaryApiEntry
 import com.personal.dailyfocus.dictionary.DictionaryApiFailure
 import com.personal.dailyfocus.dictionary.DictionaryApiMeaning
@@ -74,6 +75,8 @@ class DictionaryRepositoryTest {
         assertEquals("https://audio.example/bright.mp3", cachedResult.word.audioUrl)
         assertEquals(listOf("luminous"), cachedResult.word.synonyms)
         assertEquals(listOf("dark"), cachedResult.word.antonyms)
+        assertEquals("Giving out or reflecting much light.", cachedResult.word.primaryDefinition?.definition)
+        assertEquals("A bright room.", cachedResult.word.primaryDefinition?.example)
     }
 
     @Test
@@ -116,6 +119,26 @@ class DictionaryRepositoryTest {
     }
 
     @Test
+    fun savedWordsKeepTheirSaveDatesAndNewestFirstOrder() = runBlocking {
+        val olderId = vocabularyRepository.upsertEntry("older", "Meaning", "Example")
+        val newerId = vocabularyRepository.upsertEntry("newer", "Meaning", "Example")
+        database.savedVocabularyDao().save(
+            SavedVocabularyEntity(entryId = olderId, savedAtEpoch = 1_700_000_000_000L),
+        )
+        database.savedVocabularyDao().save(
+            SavedVocabularyEntity(entryId = newerId, savedAtEpoch = 1_800_000_000_000L),
+        )
+
+        val saved = vocabularyRepository.getSavedWordsWithDates()
+
+        assertEquals(listOf("newer", "older"), saved.map { it.word.word })
+        assertEquals(
+            listOf(1_800_000_000_000L, 1_700_000_000_000L),
+            saved.map { it.savedAtEpoch },
+        )
+    }
+
+    @Test
     fun notFoundIsReportedWithoutOverwritingExistingVocabulary() = runBlocking {
         val id = vocabularyRepository.upsertEntry("notaword", "Existing local meaning", "Existing example")
         val api = FakeDictionaryApi(DictionaryApiResult.Failure(DictionaryApiFailure.NOT_FOUND))
@@ -126,6 +149,100 @@ class DictionaryRepositoryTest {
         assertEquals(DictionaryApiFailure.NOT_FOUND, unavailable.reason)
         assertEquals("Existing local meaning", vocabularyRepository.findByWord("notaword")!!.meaning)
         assertEquals(id, vocabularyRepository.findByWord("notaword")!!.id)
+    }
+
+    @Test
+    fun successfulRefreshReplacesStaleOptionalDictionaryFields() = runBlocking {
+        var now = NOW
+        val initialRepository = DictionaryRepository(database, FakeDictionaryApi(successResult("bright"))) { now }
+        initialRepository.getDictionaryData("bright").toList()
+        val initial = vocabularyRepository.findByWord("bright")!!
+        assertEquals("A bright room.", initial.example)
+
+        val noExample = successResult("bright").copy(
+            rawPayload = "fresh payload without optional fields",
+            entry = successResult("bright").entry.copy(
+                phonetic = null,
+                audioUrl = null,
+                synonyms = emptyList(),
+                antonyms = emptyList(),
+                meanings = listOf(
+                    DictionaryApiMeaning(
+                        partOfSpeech = "adjective",
+                        definitions = listOf(DictionaryApiDefinition("Emitting much light.", null, emptyList(), emptyList())),
+                        synonyms = emptyList(),
+                        antonyms = emptyList(),
+                    ),
+                ),
+            ),
+        )
+        now++
+        val refresh = DictionaryRepository(database, FakeDictionaryApi(noExample)) { now }
+            .getDictionaryData("bright", forceRefresh = true).toList()
+        assertTrue(refresh.last() is DictionaryDataState.Available)
+        val refreshed = vocabularyRepository.findByWord("bright")!!
+        assertEquals("Emitting much light.", refreshed.meaning)
+        assertEquals("", refreshed.example)
+        assertEquals(listOf(null), refreshed.definitions.map { it.example })
+        assertEquals(null, refreshed.pronunciation)
+        assertEquals(null, refreshed.audioUrl)
+        assertTrue(refreshed.synonyms.isEmpty())
+        assertTrue(refreshed.antonyms.isEmpty())
+        val refreshedEntity = database.vocabularyEntryDao().findByNormalizedWord("BRIGHT")
+        assertEquals("fresh payload without optional fields", refreshedEntity?.apiPayloadJson)
+        assertEquals(now, refreshedEntity?.apiLastFetchedAtEpoch)
+
+        val emptyDefinition = noExample.copy(
+            entry = noExample.entry.copy(
+                meanings = listOf(
+                    DictionaryApiMeaning("verb", emptyList(), emptyList(), emptyList()),
+                ),
+                phonetic = "/brʌɪt/",
+                audioUrl = "https://audio.example/bright.mp3",
+            ),
+        )
+        val invalidRefresh = DictionaryRepository(database, FakeDictionaryApi(emptyDefinition)) { NOW }
+            .getDictionaryData("bright", forceRefresh = true).toList()
+        val unavailable = invalidRefresh.last() as DictionaryDataState.Unavailable
+        assertEquals(DictionaryApiFailure.INVALID_RESPONSE, unavailable.reason)
+        assertEquals("Emitting much light.", vocabularyRepository.findByWord("bright")!!.meaning)
+        assertEquals("", vocabularyRepository.findByWord("bright")!!.example)
+        assertEquals("success", vocabularyRepository.findByWord("bright")!!.dictionaryCacheStatus)
+    }
+
+    @Test
+    fun successfulCacheExpiresOnlyAfterThirtyDays() = runBlocking {
+        var now = NOW
+        val api = FakeDictionaryApi(successResult("steady"))
+        val repository = DictionaryRepository(database, api, nowEpochProvider = { now })
+
+        repository.getDictionaryData("steady").toList()
+        now = NOW + DictionaryRepository.CACHE_TTL_MS
+        val atExpiryBoundary = repository.getDictionaryData("steady").toList()
+        assertTrue((atExpiryBoundary.last() as DictionaryDataState.Available).fromCache)
+        assertEquals(1, api.requestCount)
+
+        now++
+        val afterExpiry = repository.getDictionaryData("steady").toList()
+        assertFalse((afterExpiry.last() as DictionaryDataState.Available).fromCache)
+        assertEquals(2, api.requestCount)
+    }
+
+    @Test
+    fun successfulDictionaryUpdateNotifiesWidgetOnceAndCacheHitDoesNot() = runBlocking {
+        var widgetRefreshCount = 0
+        val api = FakeDictionaryApi(successResult("bright"))
+        val repository = DictionaryRepository(
+            database,
+            api,
+            onDictionaryUpdated = { widgetRefreshCount++ },
+            nowEpochProvider = { NOW },
+        )
+
+        repository.getDictionaryData("bright").toList()
+        assertEquals(1, widgetRefreshCount)
+        repository.getDictionaryData("bright").toList()
+        assertEquals(1, widgetRefreshCount)
     }
 
     @Test
@@ -163,6 +280,19 @@ class DictionaryRepositoryTest {
         assertEquals("luminous", parsed.synonyms.single())
         assertEquals("dark", parsed.antonyms.single())
         assertEquals(null, parsed.meanings[0].definitions[1].example)
+    }
+
+    @Test
+    fun parserPreservesEveryDefinitionRecord() {
+        val parsed = DictionaryApiResponseParser.parse(
+            """[{"word":"steady","meanings":[{"partOfSpeech":"adjective","definitions":[{"definition":"Firm."},{"definition":"Firm."}]}]}]""",
+            "steady",
+        )
+
+        assertEquals(
+            listOf("Firm.", "Firm."),
+            parsed?.meanings?.single()?.definitions?.map { it.definition },
+        )
     }
 
     @Test

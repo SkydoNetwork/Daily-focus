@@ -26,7 +26,9 @@ class VocabularyCurationService(
         }
 
         val alphabeticalWords = context.assets.open(ALPHA_ASSET).bufferedReader().useLines { it.toList() }
-        val frequencyWords = context.assets.open(FREQUENCY_ASSET).bufferedReader().useLines { it.toList() }
+        val frequencyWords = context.assets.open(FREQUENCY_ASSET).bufferedReader().useLines {
+            it.takeWhile(String::isNotBlank).toList()
+        }
         val candidates = curateCandidates(alphabeticalWords, frequencyWords)
         val insertedCount = vocabularyRepository.storeCuratedPool(CURATION_VERSION, candidates)
         return CuratedPoolResult(candidates.size, insertedCount, CURATION_VERSION)
@@ -36,12 +38,14 @@ class VocabularyCurationService(
         alphabeticalWords: Iterable<String>,
         frequencyWords: Iterable<String>,
     ): List<CuratedVocabularyCandidateModel> {
+        val rankedSource = frequencyWords.toList()
+        val targetFrequencyRank = (rankedSource.size / 2).coerceAtLeast(1)
         val dictionaryWords = alphabeticalWords.asSequence()
             .map(::normalize)
             .filter(::isDictionaryCandidate)
             .toHashSet()
         val rankedWords = linkedMapOf<String, Int>()
-        frequencyWords.forEachIndexed { index, rawWord ->
+        rankedSource.forEachIndexed { index, rawWord ->
             val word = normalize(rawWord)
             if (isDictionaryCandidate(word) && word !in rankedWords) {
                 rankedWords[word] = index + 1
@@ -60,7 +64,7 @@ class VocabularyCurationService(
                 CuratedVocabularyCandidateModel(
                     word = word,
                     frequencyRank = rank,
-                    practicalityScore = practicalityScore(word, rank),
+                    practicalityScore = practicalityScore(word, rank, targetFrequencyRank),
                 )
             }
             .sortedWith(
@@ -70,8 +74,17 @@ class VocabularyCurationService(
             )
             .toList()
 
-        val uniqueFamilies = HashSet<String>()
-        return candidates.filter { uniqueFamilies.add(wordFamily(it.word)) }
+        val familyRepresentatives = candidates
+            .groupBy { wordFamily(it.word) }
+            .values
+            .map { family ->
+                family.firstOrNull { it.word == wordFamily(it.word) } ?: family.first()
+            }
+        return familyRepresentatives.sortedWith(
+            compareByDescending<CuratedVocabularyCandidateModel> { it.practicalityScore }
+                .thenBy { it.frequencyRank }
+                .thenBy { it.word },
+        )
     }
 
     fun selectCandidates(
@@ -80,16 +93,22 @@ class VocabularyCurationService(
         count: Int = WORDS_PER_DAY,
     ): List<CuratedVocabularyCandidateModel> {
         require(count > 0) { "Selection size must be positive." }
+        val intermediatePool = rankedPool
+            .filter { it.frequencyRank in MIN_FREQUENCY_RANK..MAX_FREQUENCY_RANK }
+            .sortedWith(
+                compareByDescending<CuratedVocabularyCandidateModel> { selectionScore(it) }
+                    .thenBy { it.word },
+            )
         val previousFamilies = previouslyDisplayedWords.mapTo(HashSet(), ::wordFamily)
         val fresh = selectDistinctFamilies(
-            rankedPool.filterNot { wordFamily(it.word) in previousFamilies },
+            intermediatePool.filterNot { wordFamily(it.word) in previousFamilies },
             count,
         )
         if (fresh.size == count) return fresh
 
         val selected = fresh.toMutableList()
         val selectedFamilies = selected.mapTo(HashSet()) { wordFamily(it.word) }
-        rankedPool.asSequence()
+        intermediatePool.asSequence()
             .filterNot { candidate -> selected.any { it.word.equals(candidate.word, ignoreCase = true) } }
             .filter { selectedFamilies.add(wordFamily(it.word)) }
             .take(count - selected.size)
@@ -101,6 +120,9 @@ class VocabularyCurationService(
         return selected
     }
 
+    private fun selectionScore(candidate: CuratedVocabularyCandidateModel): Double =
+        candidate.practicalityScore
+
     private fun selectDistinctFamilies(
         candidates: List<CuratedVocabularyCandidateModel>,
         count: Int,
@@ -109,8 +131,12 @@ class VocabularyCurationService(
         return candidates.filter { families.add(wordFamily(it.word)) }.take(count)
     }
 
-    private fun practicalityScore(word: String, frequencyRank: Int): Double {
-        val frequencyScore = 100.0 - 20.0 * ln(frequencyRank.toDouble()) / ln(MAX_FREQUENCY_RANK.toDouble())
+    private fun practicalityScore(
+        word: String,
+        frequencyRank: Int,
+        targetFrequencyRank: Int,
+    ): Double {
+        val frequencyScore = frequencyBandScore(frequencyRank, targetFrequencyRank)
         val lengthScore = when (word.length) {
             in 6..10 -> 8.0
             5, 11 -> 5.0
@@ -119,6 +145,13 @@ class VocabularyCurationService(
         val communicationSuffixBonus = if (PRACTICAL_SUFFIXES.any(word::endsWith)) 3.0 else 0.0
         val conversationLengthPenalty = if (word.length > 12) 5.0 else 0.0
         return frequencyScore + lengthScore + communicationSuffixBonus - conversationLengthPenalty
+    }
+
+    private fun frequencyBandScore(frequencyRank: Int, targetFrequencyRank: Int): Double {
+        val rankDistance = kotlin.math.abs(
+            ln(frequencyRank.toDouble()) - ln(targetFrequencyRank.toDouble()),
+        )
+        return 100.0 - 25.0 * rankDistance / ln(MAX_FREQUENCY_RANK.toDouble())
     }
 
     private fun isDictionaryCandidate(word: String): Boolean =
@@ -152,10 +185,10 @@ class VocabularyCurationService(
     private companion object {
         const val ALPHA_ASSET = "alpha.txt"
         const val FREQUENCY_ASSET = "english_frequency_ranked.txt"
-        const val CURATION_VERSION = "curated_vocabulary_google_frequency_v1"
+        const val CURATION_VERSION = "curated_vocabulary_google_frequency_v5"
         const val MIN_WORD_LENGTH = 5
         const val MAX_WORD_LENGTH = 14
-        const val MIN_FREQUENCY_RANK = 201
+        const val MIN_FREQUENCY_RANK = 1
         const val MAX_FREQUENCY_RANK = 10_000
         const val WORDS_PER_DAY = 3
 

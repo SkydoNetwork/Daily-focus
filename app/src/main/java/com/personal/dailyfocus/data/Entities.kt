@@ -285,3 +285,14 @@ data class CuratedVocabularyCandidateEntity(
     val curationVersion: String,
     val curatedAtEpoch: Long = System.currentTimeMillis(),
 )
+
+@Entity(
+    tableName = "vocabulary_visit_days",
+    indices = [Index(value = ["visitDate"], unique = true)],
+)
+data class VocabularyVisitDayEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val visitDate: String,
+    val visitedAtEpoch: Long = System.currentTimeMillis(),
+)

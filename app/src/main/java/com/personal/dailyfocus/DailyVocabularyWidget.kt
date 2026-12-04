@@ -154,13 +154,25 @@ class DailyVocabularyWidget : AppWidgetProvider() {
         if (word == null) return
 
         views.setTextViewText(wordViewId, word.word)
+        val primaryDefinition = word.primaryDefinition
+            ?.takeIf { word.dictionaryCacheStatus == "success" }
+        val meaning = primaryDefinition?.definition.orEmpty()
+        val example = primaryDefinition?.example.orEmpty()
         views.setTextViewText(
             meaningViewId,
-            context.getString(R.string.word_meaning, context.getString(R.string.meaning_label), word.meaning),
+            context.getString(R.string.word_meaning, context.getString(R.string.meaning_label), meaning),
         )
         views.setTextViewText(
             exampleViewId,
-            context.getString(R.string.word_example, context.getString(R.string.example_label), word.example),
+            context.getString(R.string.word_example, context.getString(R.string.example_label), example),
+        )
+        views.setViewVisibility(
+            meaningViewId,
+            if (meaning.isBlank()) android.view.View.GONE else android.view.View.VISIBLE,
+        )
+        views.setViewVisibility(
+            exampleViewId,
+            if (example.isBlank()) android.view.View.GONE else android.view.View.VISIBLE,
         )
         val wordIntent = Intent(detailsIntent)
             .putExtra(WordDetailsActivity.EXTRA_WORD, word.word)

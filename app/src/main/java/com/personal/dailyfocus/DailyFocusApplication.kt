@@ -68,7 +68,11 @@ class DailyFocusApplication : Application() {
                 ).preparePool()
                 val selection = VocabularyRepository(database)
                     .getOrCreateDailySelection(LocalDate.now())
-                val dictionaryRepository = DictionaryRepository(database, FreeDictionaryApiClient())
+                val dictionaryRepository = DictionaryRepository(
+                    database = database,
+                    apiService = FreeDictionaryApiClient(),
+                    onDictionaryUpdated = ::onDictionaryUpdated,
+                )
                 this@DailyFocusApplication.dictionaryRepository = dictionaryRepository
                 Log.i(TAG, "Legacy data migration completed: $migration")
                 Log.i(TAG, "Curated vocabulary pool prepared: $curatedPool")
@@ -88,20 +92,58 @@ class DailyFocusApplication : Application() {
     fun requestDictionaryRefresh(words: List<VocabularyWordModel>) {
         val repository = dictionaryRepository ?: return
         applicationScope.launch {
-            words.forEach { word ->
-                try {
-                    repository.getDictionaryData(word.word).collect { }
-                } catch (exception: CancellationException) {
-                    throw exception
-                } catch (exception: Exception) {
-                    Log.e(TAG, "Could not retrieve dictionary data for ${word.word}.", exception)
+            withDictionaryRefreshBatch {
+                words.forEach { word ->
+                    try {
+                        repository.getDictionaryData(word.word).collect { }
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (exception: Exception) {
+                        Log.e(TAG, "Could not retrieve dictionary data for ${word.word}.", exception)
+                    }
                 }
             }
-            DailyVocabularyWidget.requestRefresh(this@DailyFocusApplication)
         }
+    }
+
+    suspend fun <T> withDictionaryRefreshBatch(block: suspend () -> T): T {
+        synchronized(dictionaryUpdateLock) {
+            dictionaryUpdateBatchDepth++
+        }
+        try {
+            return block()
+        } finally {
+            val shouldRefresh = synchronized(dictionaryUpdateLock) {
+                dictionaryUpdateBatchDepth--
+                check(dictionaryUpdateBatchDepth >= 0)
+                if (dictionaryUpdateBatchDepth == 0 && dictionaryWidgetRefreshPending) {
+                    dictionaryWidgetRefreshPending = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldRefresh) DailyVocabularyWidget.requestRefresh(this)
+        }
+    }
+
+    private fun onDictionaryUpdated() {
+        val shouldRefresh = synchronized(dictionaryUpdateLock) {
+            if (dictionaryUpdateBatchDepth > 0) {
+                dictionaryWidgetRefreshPending = true
+                false
+            } else {
+                true
+            }
+        }
+        if (shouldRefresh) DailyVocabularyWidget.requestRefresh(this)
     }
 
     private companion object {
         const val TAG = "DailyFocusApplication"
     }
+
+    private val dictionaryUpdateLock = Any()
+    private var dictionaryUpdateBatchDepth = 0
+    private var dictionaryWidgetRefreshPending = false
 }

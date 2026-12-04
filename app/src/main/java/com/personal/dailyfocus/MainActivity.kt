@@ -7,6 +7,7 @@ import android.util.Log
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.personal.dailyfocus.dictionary.DictionaryApiFailure
 import com.personal.dailyfocus.repository.VocabularyRepository
 import com.personal.dailyfocus.repository.VocabularyWordModel
 import com.personal.dailyfocus.repository.DictionaryDataState
@@ -54,13 +55,26 @@ class MainActivity : AppCompatActivity() {
                     DailyVocabularyWidget.requestRefresh(this@MainActivity)
                 }
                 refreshFocusContent(selection.words)
-                val dictionaryRepository =
-                    (application as DailyFocusApplication).awaitDictionaryRepository()
-                selection.words.forEach { selectedWord ->
-                    dictionaryRepository.getDictionaryData(selectedWord.word).collect { state ->
-                        if (state is DictionaryDataState.Available && !isFinishing && !isDestroyed) {
-                            val updated = vocabularyRepository.getDailySelection(LocalDate.now())
-                            if (updated != null) refreshFocusContent(updated)
+                val app = application as DailyFocusApplication
+                val dictionaryRepository = app.awaitDictionaryRepository()
+                app.withDictionaryRefreshBatch {
+                    selection.words.forEach { selectedWord ->
+                        dictionaryRepository.getDictionaryData(selectedWord.word).collect { state ->
+                            if (isFinishing || isDestroyed) return@collect
+                            when (state) {
+                                is DictionaryDataState.Available -> {
+                                    val updated = vocabularyRepository.getDailySelection(LocalDate.now())
+                                    if (updated != null) refreshFocusContent(updated)
+                                }
+                                is DictionaryDataState.Unavailable -> {
+                                    if (state.cached == null) {
+                                        showDictionaryError(selection.words, selectedWord, state.reason)
+                                    }
+                                }
+                                DictionaryDataState.Loading,
+                                is DictionaryDataState.Fetching,
+                                -> Unit
+                            }
                         }
                     }
                 }
@@ -105,16 +119,42 @@ class MainActivity : AppCompatActivity() {
         }
 
         wordView.text = word.word
-        meaningView.text = getString(
-            R.string.word_meaning,
-            getString(R.string.meaning_label),
-            word.meaning,
+        val primaryDefinition = word.primaryDefinition
+        val hasDictionaryData = word.dictionaryCacheStatus == "success" && primaryDefinition != null
+        meaningView.text = if (hasDictionaryData) {
+            primaryDefinition?.definition.orEmpty()
+        } else {
+            ""
+        }
+        exampleView.text = if (hasDictionaryData) {
+            primaryDefinition?.example.orEmpty()
+        } else {
+            ""
+        }
+        meaningView.visibility = if (meaningView.text.isNullOrBlank()) android.view.View.GONE else android.view.View.VISIBLE
+        exampleView.visibility = if (exampleView.text.isNullOrBlank()) android.view.View.GONE else android.view.View.VISIBLE
+    }
+
+    private fun showDictionaryError(
+        words: List<VocabularyWordModel>,
+        word: VocabularyWordModel,
+        reason: DictionaryApiFailure,
+    ) {
+        val index = words.indexOfFirst { it.id == word.id }
+        val viewIds = listOf(
+            Triple(R.id.wordOne, R.id.meaningOne, R.id.exampleOne),
+            Triple(R.id.wordTwo, R.id.meaningTwo, R.id.exampleTwo),
+            Triple(R.id.wordThree, R.id.meaningThree, R.id.exampleThree),
+        ).getOrNull(index) ?: return
+        findViewById<TextView>(viewIds.second).setText(
+            when (reason) {
+                DictionaryApiFailure.NOT_FOUND -> R.string.vocabulary_dictionary_not_found
+                DictionaryApiFailure.OFFLINE -> R.string.vocabulary_dictionary_unavailable
+                else -> R.string.vocabulary_dictionary_error
+            },
         )
-        exampleView.text = getString(
-            R.string.word_example,
-            getString(R.string.example_label),
-            word.example,
-        )
+        findViewById<TextView>(viewIds.second).visibility = android.view.View.VISIBLE
+        findViewById<TextView>(viewIds.third).visibility = android.view.View.GONE
     }
 
     private companion object {
